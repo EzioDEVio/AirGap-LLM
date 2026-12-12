@@ -110,7 +110,7 @@ When you hover a model, AirGap-LLM reads that repository's file list and GGUF me
 | **llama.cpp – CUDA** | NVIDIA GeForce / RTX | Fastest on NVIDIA. Downloads the engine plus NVIDIA's CUDA runtime (about 0.5 GB) and picks the CUDA version your driver supports. |
 | **llama.cpp – Vulkan** | AMD, Intel Arc, any GPU | Works with any modern graphics driver. |
 | **llama.cpp – macOS** | Apple Silicon | Includes Metal GPU support. (llama.cpp no longer ships Intel-Mac builds; use llamafile there.) |
-| **llamafile** | One file for all OSes | Convenient, but it bundles an older llama.cpp, so many 2025–2026 models won't load. |
+| **llamafile** | One file for all OSes | Mozilla.ai's single-file build. Version 0.10+ is based on modern llama.cpp; a 0.9.x file from the classic USB method still works but can't load the newest models. |
 
 Engines are downloaded from the official GitHub releases (`ggml-org/llama.cpp`, `Mozilla-Ocho/llamafile`) and checked against the SHA-256 digests GitHub publishes for release assets when those are available.
 

@@ -123,17 +123,23 @@ func (r *Runner) Start(modelID string, ctxSize int) (*Instance, error) {
 
 	args := []string{"-m", m.mainFile, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "-c", strconv.Itoa(ctxSize)}
 	isLF := eng.Kind == "llamafile"
+	oldLF := isLF && llamafileIsLegacy(eng.Version)
 	if isLF {
-		args = append([]string{"--server", "--nobrowser"}, args...)
-	} else {
+		args = append([]string{"--server"}, args...)
+		if oldLF {
+			args = append(args, "--nobrowser") // 0.9.x opens a browser tab unless told not to
+		}
+	}
+	if !oldLF {
 		// Only our proxy knows the key, so other local programs/websites cannot use the model server.
+		// (llama.cpp and llamafile 0.10+ support --api-key; llamafile 0.9.x does not.)
 		in.apiKey = randomKey()
 		args = append(args, "--api-key", in.apiKey)
 	}
 	if cfg.Threads > 0 {
 		args = append(args, "-t", strconv.Itoa(cfg.Threads))
 	}
-	args = append(args, gpuArgs(cfg, isLF)...)
+	args = append(args, gpuArgs(cfg, isLF, detectGPU().Best != nil)...)
 	cmd := engineCommand(eng.Path, isLF, args)
 	cmd.Dir = filepath.Dir(eng.Path)
 	cmd.Env = os.Environ()
@@ -141,7 +147,11 @@ func (r *Runner) Start(modelID string, ctxSize int) (*Instance, error) {
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	in.cmd = cmd
-	in.appendLog("$ " + eng.Path + " " + strings.ReplaceAll(strings.Join(args, " "), in.apiKey, "<key>"))
+	line := strings.Join(args, " ")
+	if in.apiKey != "" { // never print the key (and never "replace" an empty one)
+		line = strings.ReplaceAll(line, in.apiKey, "<key>")
+	}
+	in.appendLog("$ " + eng.Path + " " + line)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("could not start engine: %w", err)
 	}
@@ -180,17 +190,33 @@ func (r *Runner) Start(modelID string, ctxSize int) (*Instance, error) {
 // gpuArgs: in "auto" mode llama.cpp offloads as many layers as fit in free VRAM by itself
 // (its -ngl default is "auto" with --fit on), so nothing is passed. llamafile stays on the CPU
 // unless the user sets a layer count, because its GPU support is less predictable.
-func gpuArgs(cfg Config, isLlamafile bool) []string {
+func gpuArgs(cfg Config, isLlamafile, hasGPU bool) []string {
 	switch cfg.GPUMode {
 	case "cpu":
 		if isLlamafile {
-			return nil
+			// "--gpu disable" also skips llamafile's GPU probing, which can abort on machines
+			// without a working Vulkan/CUDA driver.
+			return []string{"--gpu", "disable", "-ngl", "0"}
 		}
 		return []string{"-ngl", "0"}
 	case "manual":
 		return []string{"-ngl", strconv.Itoa(cfg.GPULayers)}
 	}
+	if isLlamafile && !hasGPU {
+		return []string{"--gpu", "disable"}
+	}
 	return nil
+}
+
+// llamafileIsLegacy reports llamafile 0.9.x and older (and a llamafile.exe copied to the stick
+// by hand, which is almost always the 0.9.x file from the classic USB method). Those need
+// --nobrowser and do not understand --api-key; 0.10+ is built on modern llama.cpp.
+func llamafileIsLegacy(version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err != nil {
+		return true
+	}
+	return major == 0 && minor < 10
 }
 
 func (r *Runner) waitReady(in *Instance) {

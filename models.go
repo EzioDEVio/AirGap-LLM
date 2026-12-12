@@ -99,6 +99,27 @@ type InstalledModel struct {
 	mainFile string
 }
 
+// modelID names a model file by its place on the drive: "data/<path under the data folder>" or
+// "root/<file>" for GGUFs copied next to the program. It never depends on both folders being on
+// the same volume (with -data on another drive, a path relative to the program folder cannot exist).
+func (a *App) modelID(abs string) string {
+	if rel, err := filepath.Rel(a.Data, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return "data/" + filepath.ToSlash(rel)
+	}
+	if rel, err := filepath.Rel(a.Root, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return "root/" + filepath.ToSlash(rel)
+	}
+	return "abs/" + filepath.ToSlash(abs)
+}
+
+// relOrAbs gives a launcher-friendly path: relative to the program folder when possible.
+func relOrAbs(base, target string) string {
+	if rel, err := filepath.Rel(base, target); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return target
+}
+
 var firstPartRe = regexp.MustCompile(`(?i)-00001-of-\d{5}\.gguf$`)
 
 func (a *App) scanModels() []InstalledModel {
@@ -131,9 +152,8 @@ func (a *App) scanModels() []InstalledModel {
 				size += st.Size()
 			}
 		}
-		rel, _ := filepath.Rel(a.Root, abs)
 		name := strings.TrimSuffix(splitRe.ReplaceAllString(base, ".gguf"), ".gguf")
-		im := InstalledModel{ID: filepath.ToSlash(rel), Name: name, Repo: repo, Size: size, Parts: len(files),
+		im := InstalledModel{ID: a.modelID(abs), Name: name, Repo: repo, Size: size, Parts: len(files),
 			Source: source, files: files, mainFile: abs}
 		if q := quantRe.FindAllString(name, -1); len(q) > 0 {
 			im.Quant = strings.ToUpper(q[len(q)-1])
@@ -252,8 +272,8 @@ func (a *App) hMakeLauncher(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	relBin, _ := filepath.Rel(a.Root, eng.Path)
-	relModel, _ := filepath.Rel(a.Root, m.mainFile)
+	relBin := relOrAbs(a.Root, eng.Path)
+	relModel := relOrAbs(a.Root, m.mainFile)
 	ctx := a.Config().CtxSize
 	safe := regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(m.Name, "_")
 	var name, body string
@@ -268,6 +288,9 @@ func (a *App) hMakeLauncher(w http.ResponseWriter, r *http.Request) {
 	} else {
 		name = "run-" + safe + ".sh"
 		launcher := fmt.Sprintf("\"./%s\"", filepath.ToSlash(relBin))
+		if filepath.IsAbs(relBin) {
+			launcher = fmt.Sprintf("\"%s\"", relBin)
+		}
 		extra := ""
 		if eng.Kind == "llamafile" {
 			launcher = "sh " + launcher

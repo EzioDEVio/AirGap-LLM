@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1
+
+### Fixed
+- Models could not be found when the data folder is on a different drive than the program (e.g. `-data D:\...` while the app runs from C:). Model IDs are now based on the data folder.
+- llamafile 0.10 (now maintained by Mozilla.ai) failed to start: AirGap-LLM passed `--nobrowser`, which only 0.9.x understands. Flags now depend on the llamafile version; 0.10+ also gets the per-session API key lock.
+- On computers without a GPU driver, llamafile is started with `--gpu disable` so its GPU probing cannot abort it.
+- The engine log showed the command line scrambled with `<key>` markers when no API key was used.
+- Launchers created from the Library work when the engine is on another drive.
+
 ## v0.2.0 – "Rock solid + GPU"
 
 ### Added

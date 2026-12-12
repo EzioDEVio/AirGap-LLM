@@ -264,7 +264,7 @@ func (a *App) advise(info *hfInfo, tree []hfTreeEntry) ModelDetail {
 		d.Notes = append(d.Notes, "Gated repository: it requires a logged-in Hugging Face account, which AirGap-LLM does not support yet. Downloads will likely fail.")
 	}
 	if d.Arch != "" && !llamafileArchs[d.Arch] {
-		d.Notes = append(d.Notes, fmt.Sprintf("Architecture '%s' is newer than llamafile 0.9.x supports. Run it with the llama.cpp engine (the default).", d.Arch))
+		d.Notes = append(d.Notes, fmt.Sprintf("Architecture '%s' is newer than the old llamafile 0.9.x supports. llama.cpp (the default) or llamafile 0.10+ run it.", d.Arch))
 	} else if t, err := time.Parse(time.RFC3339, d.LastModified); err == nil && t.After(time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC)) && d.Arch == "" {
 		d.Notes = append(d.Notes, "Recent upload: the llama.cpp engine is the safest choice.")
 	}
