@@ -1,30 +1,59 @@
-# AirGap-LLM
-## 
+<p align="center">
+  <img src="docs/banner.png" alt="AirGap-LLM – your private AI on a USB stick" width="100%">
+</p>
 
-▶ Watch the 2-minute guide
+<h1 align="center">AirGap-LLM</h1>
 
+<p align="center">
+  <b>Your private AI on a USB stick.</b><br>
+  Plug it in, pick a model from Hugging Face, and chat <b>100% offline</b> on Windows, macOS and Linux.<br>
+  No install · no admin rights · no cloud · no account.
+</p>
+
+<p align="center">
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/releases/latest"><img src="https://img.shields.io/github/v/release/EzioDEVio/AirGap-LLM?color=10b981&label=release" alt="Latest release"></a>
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/releases"><img src="https://img.shields.io/github/downloads/EzioDEVio/AirGap-LLM/total?color=10b981" alt="Downloads"></a>
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/ci.yml"><img src="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34d399" alt="Platforms">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/EzioDEVio/AirGap-LLM?color=34d399" alt="MIT license"></a>
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/stargazers"><img src="https://img.shields.io/github/stars/EzioDEVio/AirGap-LLM?style=social" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/releases/latest"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows%20·%20macOS%20·%20Linux-10b981?style=for-the-badge" alt="Download AirGap-LLM"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#usb-drive-guide">USB drive guide</a> ·
+  <a href="#how-the-advice-works">How it works</a> ·
+  <a href="#security--privacy">Security</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
+
+## ▶ Watch the 2-minute guide
 
 https://github.com/user-attachments/assets/8c30f038-a08d-4645-bf05-310f8fc7d6c6
 
+## Why AirGap-LLM?
 
+| | Cloud AI chat | **AirGap-LLM** |
+|---|---|---|
+| Your prompts | Sent to someone else's servers | **Never leave the computer** |
+| Internet | Required | **Only to download models** |
+| Account / API key / subscription | Usually | **None** |
+| Install on the PC | Browser or app | **Nothing: runs from the stick** |
+| Move to another computer | Log in again | **Unplug, plug in, keep chatting** |
 
+**What you get:**
 
-
-
-
-
-
-**Your offline AI on a USB stick.** Plug it into a computer, double-click a launcher, and you get a local web app that lets you:
-
-- **Discover** GGUF models live from Hugging Face, with **hover advice for the computer you're on**: file size, RAM needed, whether it fits, and an estimate of tokens/second for every quantization.
+- **Discover** GGUF models live from Hugging Face, with **hover advice for the computer you're on**: file size, RAM needed, whether it fits, and a tokens/second estimate for every quantization.
 - **Download several models at once.** Downloads resume after interruptions and are checked against Hugging Face's SHA-256 hashes.
-- **Install the engine from the UI**: official **llama.cpp** builds (newest model support, CPU, Vulkan GPU or Apple Metal) or Mozilla's single-file **llamafile**.
-- **Run one or more models and chat with them in the same window.** Responses stream live, reasoning is shown in a collapsible block, and chats are saved **on the stick, not on the computer**.
-- Take the stick to **another Windows, macOS or Linux machine** and carry on.
+- **One-click engines**: official **llama.cpp** builds (CPU, Vulkan GPU, Apple Metal) or Mozilla's single-file **llamafile**.
+- **Run several models and chat with them in one window.** Replies stream live, reasoning folds into a collapsible block, and chats are saved **on the stick, not on the computer**.
+- **Take it anywhere:** plug the stick into another Windows, macOS or Linux machine and carry on.
 
-No installation, no admin rights, no cloud. After models are downloaded, everything works with the network cable unplugged.
-
-> This project grew out of the "run an LLM from a USB flash drive with llamafile" method (download llamafile, rename it to `.exe`, download a GGUF, write a `.bat`). AirGap-LLM handles all of those steps from one UI and adds model advice, verified downloads, multi-model support and a built-in chat.
+> AirGap-LLM grew out of the classic "run an LLM from a USB flash drive with llamafile" method (download llamafile, rename it to `.exe`, download a GGUF, write a `.bat`). It handles all of those steps from one UI and adds model advice, verified downloads, multi-model support and a built-in chat.
 
 ---
 
