@@ -1,4 +1,12 @@
 # AirGap-LLM
+## 
+
+▶ Watch the 2-minute guide
+
+
+
+
+
 
 **Your offline AI on a USB stick.** Plug it into a computer, double-click a launcher, and you get a local web app that lets you:
 
