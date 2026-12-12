@@ -236,6 +236,9 @@ type Variant struct {
 	DiskOK    bool    `json:"disk_ok"`
 	FATBlock  bool    `json:"fat_block"`
 	QuantNote string  `json:"quant_note"`
+	GPUFit    string  `json:"gpu_fit"` // full | partial | ""
+	GPUPct    int     `json:"gpu_pct"`
+	GPUTokS   float64 `json:"gpu_tok_s"`
 	Installed bool    `json:"installed"`
 }
 

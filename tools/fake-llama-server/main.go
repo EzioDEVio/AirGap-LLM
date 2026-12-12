@@ -44,11 +44,17 @@ func main() {
 		}
 		var req struct {
 			Messages []struct{ Role, Content string } `json:"messages"`
+			Stream   bool                             `json:"stream"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		last := ""
 		if n := len(req.Messages); n > 0 {
 			last = req.Messages[n-1].Content
+		}
+		if !req.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "hello (from fake-llama-server)"}}}})
+			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)

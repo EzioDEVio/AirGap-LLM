@@ -55,8 +55,12 @@ async function refreshSystem() {
   $("#ramBar").style.width = (used * 100).toFixed(0) + "%";
   $("#ramTxt").textContent = `${fmtB(s.ram_total - s.ram_free)} / ${fmtB(s.ram_total)}`;
   const dUsed = s.drive.total ? 1 - s.drive.free / s.drive.total : 0;
-  $("#diskBar").style.width = (dUsed * 100).toFixed(0) + "%";
-  $("#diskTxt").textContent = `${fmtB(s.drive.free)} free · ${s.drive.fs || "?"}`;
+  const fill = $("#stFill");
+  fill.setAttribute("width", (182 * dUsed).toFixed(1));
+  fill.classList.toggle("warn", dUsed > .85 && dUsed <= .95); fill.classList.toggle("full", dUsed > .95);
+  $("#stick").title = `USB drive: ${fmtB(s.drive.total - s.drive.free)} used of ${fmtB(s.drive.total)}`;
+  $("#diskTxt").textContent = `${fmtB(s.drive.free)} free`;
+  $("#diskFs").textContent = s.drive.fs || "";
 }
 async function refreshOnline() {
   try { S.online = (await api("/api/online")).online; } catch { S.online = false; }
@@ -72,17 +76,18 @@ async function renderHome() {
   const s = S.sys;
   const fat = /fat32/i.test(s.drive.fs);
   const steps = [
-    { t: "Check the drive", ok: !fat && s.drive.free > 6 * GiB, p: fat ? "Your stick is FAT32 — reformat as exFAT so large models fit." : `${s.drive.fs}, ${fmtB(s.drive.free)} free.`, b: ["Drive guide", "drive"] },
-    { t: "Install an engine", ok: S.engines.installed.length > 0, p: S.engines.installed.length ? S.engines.installed.map((e) => e.kind).join(", ") + " ready." : "One click: llama.cpp runs the newest models.", b: ["Engines", "engines"] },
-    { t: "Download a model", ok: S.models.length > 0, p: S.models.length ? `${S.models.length} model(s) on the drive.` : "Browse Hugging Face, hover for advice, pick one or several.", b: ["Discover", "discover"] },
-    { t: "Run & chat", ok: S.instances.some((i) => i.status === "ready"), p: "Start a model from the Library and chat offline.", b: ["Library", "library"] },
+    { t: "Check the drive", ok: !fat && s.drive.free > 6 * GiB, p: fat ? "Your stick is FAT32 — reformat as exFAT so large models fit." : `${s.drive.fs}, ${fmtB(s.drive.free)} free.`, b: ["Open drive guide", "drive"] },
+    { t: "Install an engine", ok: S.engines.installed.length > 0, p: S.engines.installed.length ? S.engines.installed.map((e) => e.kind).join(", ") + " ready." : "One click: llama.cpp runs the newest models.", b: ["Install an engine", "engines"] },
+    { t: "Download a model", ok: S.models.length > 0, p: S.models.length ? `${S.models.length} model(s) on the drive.` : "Browse Hugging Face, hover for advice, pick one or several.", b: ["Find a model", "discover"] },
+    { t: "Run & chat", ok: S.instances.some((i) => i.status === "ready"), p: "Start a model from the Library and chat offline.", b: ["Open Library", "library"] },
   ];
   let cur = steps.findIndex((x) => !x.ok);
-  $("#steps").innerHTML = steps.map((x, i) => `<div class="step ${x.ok ? "done" : i === cur ? "cur" : ""}"><div class="n">STEP ${i + 1}</div><b>${x.t}</b><p>${esc(x.p)}</p><button class="btn ${i === cur ? "primary" : "ghost"} sm" data-go="${x.b[1]}">${x.b[0]} →</button></div>`).join("");
+  $("#steps").innerHTML = steps.map((x, i) => `<div class="step ${x.ok ? "done" : i === cur ? "cur" : ""}"><div class="n">${i + 1}</div><b>${x.t}</b><p>${esc(x.p)}</p><button class="btn ${i === cur ? "primary" : "ghost"} sm" data-go="${x.b[1]}">${x.b[0]}</button></div>`).join("");
   $("#homeSys").innerHTML = `
     <b>System</b><span>${esc(s.os)} / ${esc(s.arch)} · ${s.cpus} CPU threads</span>
     <b>Memory</b><span>${fmtB(s.ram_total)} total, ${fmtB(s.ram_free)} free</span>
     <b>Drive</b><span>${esc(s.drive.fs)} · ${fmtB(s.drive.total)} · ${fmtB(s.drive.free)} free ${s.drive.removable ? "(removable)" : ""}</span>
+    <b>Graphics</b><span>${S.engines.gpu?.best ? esc(S.engines.gpu.best.name) + " · " + fmtB(S.engines.gpu.best.vram) + (S.engines.gpu.best.unified ? " shared" : " VRAM") : "no dedicated GPU (CPU mode)"}</span>
     <b>Suggested</b><span>${ramAdvice(s.ram_total)}</span>
     ${s.warnings.map((w) => `<b class="warn">Warning</b><span class="warn">${esc(w)}</span>`).join("")}`;
 }
@@ -117,6 +122,8 @@ async function search(more = false) {
 function guessFit(m) {
   const ram = S.sys?.ram_total; if (!ram || !m.params_b_guess) return ["unk", "?"];
   const need = (m.params_b_guess * 0.6 + 1.2) * GiB;
+  const g = S.engines?.gpu?.best;
+  if (g && !g.unified && S.cfg?.gpu_mode !== "cpu" && need <= g.vram * 0.92) return ["good", "● fits GPU"];
   if (need <= ram * 0.7) return ["good", "● fits"];
   if (need <= ram * 0.92) return ["tight", "● tight"];
   return ["no", "● too big"];
@@ -212,6 +219,12 @@ async function showPop(card) {
   } catch (e) { if (popFor === id) pop.innerHTML = `<h4>${esc(id)}</h4><div class="notice bad">${esc(e.message)}</div>`; }
 }
 
+// GPU-aware labels: "· GPU" when the whole model fits in VRAM, "· 60% GPU" when it is split.
+function gpuTag(v) { return v.gpu_fit === "full" ? " · GPU" : v.gpu_fit === "partial" ? ` · ${v.gpu_pct}% GPU` : ""; }
+function speed(v) {
+  const t = v.gpu_fit ? v.gpu_tok_s : v.tok_s;
+  return !t ? "–" : t >= 150 ? "150+" : t.toFixed(0);
+}
 function fitLabel(f) { return { good: "✔ fits", tight: "▲ tight", no: "✘ too big" }[f] || f; }
 
 function adviceHTML(d, compact) {
@@ -231,10 +244,10 @@ function adviceHTML(d, compact) {
       <b>License</b><span>${esc(d.license || "see model page")}${d.gated ? " · gated" : ""}</span>
     </div>
     ${d.variants.length ? `<table class="vt"><tr><th>Quant</th><th>File</th><th>RAM</th><th>Fit</th><th>~tok/s</th></tr>
-      ${rows.map((v) => `<tr class="${v.name === d.recommended ? "rec" : ""}"><td>${esc(v.quant || v.name)}${v.installed ? " ✓" : ""}</td><td>${fmtB(v.size)}</td><td>${fmtB(v.ram_needed)}</td><td class="fit-${v.fit}">${fitLabel(v.fit)}${v.fat_block ? " (FAT32!)" : !v.disk_ok ? " (no space)" : ""}</td><td>${v.tok_s ? v.tok_s.toFixed(0) : "–"}</td></tr>`).join("")}
+      ${rows.map((v) => `<tr class="${v.name === d.recommended ? "rec" : ""}"><td>${esc(v.quant || v.name)}${v.installed ? " ✓" : ""}</td><td>${fmtB(v.size)}</td><td>${fmtB(v.ram_needed)}</td><td class="fit-${v.fit}">${fitLabel(v.fit)}${gpuTag(v)}${v.fat_block ? " (FAT32!)" : !v.disk_ok ? " (no space)" : ""}</td><td>${speed(v)}</td></tr>`).join("")}
     </table>` : ""}
     ${d.notes.length ? `<ul>${d.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-    ${compact ? `<p class="hint" style="margin:10px 0 0">★ recommended for this PC · speeds are rough CPU estimates · click the card to choose files</p>` : ""}`;
+    ${compact ? `<p class="hint" style="margin:10px 0 0">★ recommended for this PC · speeds are rough estimates (GPU when it fits, otherwise CPU) · click the card to choose files</p>` : ""}`;
 }
 
 // --- click: variant picker
@@ -260,8 +273,8 @@ async function openPicker(id) {
           <td><b>${esc(v.quant || v.name)}</b>${v.name === d.recommended ? ' <span class="tag acc">recommended</span>' : ""}${v.installed ? ' <span class="tag info">on drive</span>' : ""}${v.files.length > 1 ? ` <span class="tag">${v.files.length} parts</span>` : ""}
             <div class="qn">${esc(v.quant_note || v.name)}</div></td>
           <td>${fmtB(v.size)}</td><td>${fmtB(v.ram_needed)}</td>
-          <td class="fit-${v.fit}">${fitLabel(v.fit)}<div class="qn">${esc(v.fat_block ? "File > 4 GB: FAT32 can't store it" : !v.disk_ok ? "Not enough space on the drive" : v.fit_why)}</div></td>
-          <td>${v.tok_s ? v.tok_s.toFixed(0) : "–"}</td></tr>`;
+          <td class="fit-${v.fit}">${fitLabel(v.fit)}${gpuTag(v)}<div class="qn">${esc(v.fat_block ? "File > 4 GB: FAT32 can't store it" : !v.disk_ok ? "Not enough space on the drive" : v.fit_why)}</div></td>
+          <td>${speed(v)}</td></tr>`;
       }).join("")}</table>
       <div class="row" style="margin-top:16px"><span class="hint">Tick several to compare quants. Selections from different models collect in the tray below, then download together.</span>
         <button class="btn primary" id="addSel">Add to selection</button></div>`;
@@ -302,27 +315,58 @@ $("#trayGo").onclick = async () => {
 };
 
 // ------------------------------------------------------------------ downloads
+const dlRows = new Map();
 async function refreshDownloads() {
   try { S.jobs = await api("/api/downloads"); } catch { return; }
-  const active = S.jobs.filter((j) => ["queued", "downloading", "verifying", "installing"].includes(j.status));
+  const active = S.jobs.filter((j) => ["queued", "downloading", "installing", "paused"].includes(j.status));
   $("#dlBadge").hidden = !active.length; $("#dlBadge").textContent = active.length;
   if (!$("#view-downloads").classList.contains("active")) return;
-  if (!S.jobs.length) { $("#dlList").innerHTML = `<div class="empty">No downloads yet. Pick models in Discover.</div>`; return; }
-  $("#dlList").innerHTML = S.jobs.map((j) => {
+  const list = $("#dlList");
+  if (!S.jobs.length) { dlRows.clear(); list.innerHTML = `<div class="empty">No downloads yet. Pick models in Discover.</div>`; return; }
+  list.querySelector(".empty")?.remove();
+  // Rows are kept and updated in place (not re-created every second), so buttons stay clickable.
+  const seen = new Set();
+  S.jobs.forEach((j, i) => {
+    seen.add(j.id);
+    let el = dlRows.get(j.id);
+    if (!el) {
+      el = document.createElement("div"); el.className = "item";
+      el.innerHTML = `<div class="grow"><div class="t"></div><div class="s"></div><div class="prog"><i></i></div></div><div class="acts row" style="gap:6px"></div>`;
+      el.querySelector(".t").innerHTML = `${esc(j.title)} <span class="tag">${esc(j.kind)}</span>`;
+      dlRows.set(j.id, el);
+    }
     const pct = j.total ? (j.done / j.total) * 100 : 0;
     const eta = j.speed > 0 && j.total ? Math.round((j.total - j.done) / j.speed) : 0;
-    const st = { queued: "Queued", downloading: `${fmtB(j.done)} / ${fmtB(j.total)} · ${fmtB(j.speed)}/s${eta ? " · " + fmtEta(eta) + " left" : ""}`, installing: "Installing…", done: "Done" + (j.verified ? " · SHA-256 verified ✔" : ""), error: "Failed: " + j.error, canceled: "Canceled" }[j.status] || j.status;
-    const ind = !j.total && j.status === "downloading";
-    return `<div class="item"><div class="grow"><div class="t">${esc(j.title)} <span class="tag">${j.kind}</span></div>
-      <div class="s ${j.status === "error" ? "fit-no" : j.status === "done" ? "fit-good" : ""}">${esc(st)}</div>
-      <div class="prog ${j.status === "error" ? "err" : ""} ${ind ? "ind" : ""}"><i style="width:${j.status === "done" ? 100 : pct}%"></i></div></div>
-      ${["queued", "downloading"].includes(j.status) ? `<button class="btn danger sm" data-cancel="${j.id}">Cancel</button>` : ""}
-      ${j.status === "done" && j.kind === "model" ? `<button class="btn sm" data-go="library">Library →</button>` : ""}</div>`;
-  }).join("");
+    const st = {
+      queued: "Queued",
+      downloading: `${fmtB(j.done)} / ${fmtB(j.total)} · ${fmtB(j.speed)}/s${eta ? " · " + fmtEta(eta) + " left" : ""}`,
+      paused: `Paused at ${fmtB(j.done)} of ${fmtB(j.total)}. Press Resume to continue where it stopped.`,
+      installing: "Installing…",
+      done: "Done" + (j.verified ? " · SHA-256 verified ✔" : ""),
+      error: "Failed: " + j.error,
+      canceled: "Canceled",
+    }[j.status] || j.status;
+    const s = el.querySelector(".s");
+    s.textContent = st;
+    s.className = "s " + (j.status === "error" ? "fit-no" : j.status === "done" ? "fit-good" : j.status === "paused" ? "fit-tight" : "");
+    const prog = el.querySelector(".prog");
+    prog.className = "prog" + (j.status === "error" ? " err" : "") + (!j.total && j.status === "downloading" ? " ind" : "");
+    prog.firstElementChild.style.width = (j.status === "done" ? 100 : pct) + "%";
+    if (el.dataset.st !== j.status) {
+      el.dataset.st = j.status;
+      el.querySelector(".acts").innerHTML =
+        (j.resumable ? `<button class="btn primary sm" data-resume="${j.id}">${j.status === "error" ? "Retry" : "Resume"}</button>` : "") +
+        (["queued", "downloading", "paused", "error"].includes(j.status) ? `<button class="btn danger sm" data-cancel="${j.id}">${j.status === "error" || j.status === "paused" ? "Remove" : "Cancel"}</button>` : "") +
+        (j.status === "done" && j.kind === "model" ? `<button class="btn sm" data-go="library">Open Library</button>` : "");
+    }
+    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+  });
+  for (const [id, el] of dlRows) if (!seen.has(id)) { el.remove(); dlRows.delete(id); }
 }
 function fmtEta(s) { return s > 3600 ? Math.floor(s / 3600) + "h " + Math.round((s % 3600) / 60) + "m" : s > 60 ? Math.round(s / 60) + " min" : s + " s"; }
 $("#dlList").addEventListener("click", async (e) => {
-  const c = e.target.closest("[data-cancel]"); if (c) { await api("/api/downloads/" + c.dataset.cancel, { method: "DELETE" }).catch((x) => toast(x.message, true)); refreshDownloads(); }
+  const c = e.target.closest("[data-cancel]"); if (c) { c.disabled = true; await api("/api/downloads/" + c.dataset.cancel, { method: "DELETE" }).catch((x) => toast(x.message, true)); refreshDownloads(); }
+  const r = e.target.closest("[data-resume]"); if (r) { r.disabled = true; await api(`/api/downloads/${r.dataset.resume}/resume`, { method: "POST" }).catch((x) => toast(x.message, true)); refreshDownloads(); }
   const g = e.target.closest("[data-go]"); if (g) show(g.dataset.go);
 });
 $("#clearDl").onclick = async () => { await api("/api/downloads/clear", { method: "POST" }); refreshDownloads(); };
@@ -339,7 +383,7 @@ async function loadInstances() {
 async function refreshLibrary() {
   await Promise.all([loadModels(), loadInstances(), loadEngines()]);
   renderRunning();
-  if (!S.models.length) { $("#libList").innerHTML = `<div class="empty">No models on the drive yet. <a href="#" data-go="discover">Discover models →</a></div>`; return; }
+  if (!S.models.length) { $("#libList").innerHTML = `<div class="empty">No models on the drive yet. <a href="#" data-go="discover">Find a model in Discover</a></div>`; return; }
   const running = new Map(S.instances.filter((i) => ["loading", "ready"].includes(i.status)).map((i) => [i.model_id, i]));
   $("#libList").innerHTML = S.models.map((m) => {
     const r = running.get(m.id);
@@ -348,13 +392,13 @@ async function refreshLibrary() {
       <div class="own">${esc(m.repo || "imported file")}</div><div class="nm">${esc(m.name)}</div>
       <div class="tags">${m.quant ? `<span class="tag">${esc(m.quant)}</span>` : ""}${m.params_b ? `<span class="tag">${fmtP(m.params_b)}</span>` : ""}${m.moe ? '<span class="tag info">MoE</span>' : ""}
         ${m.verified ? '<span class="tag acc">SHA-256 ✔</span>' : '<span class="tag">unverified</span>'}${m.parts > 1 ? `<span class="tag">${m.parts} parts</span>` : ""}</div>
-      <div class="meta"><span>${fmtB(m.size)}</span><span>RAM ~${fmtB(m.ram_needed)}</span><span>~${m.tok_s ? m.tok_s.toFixed(0) : "?"} tok/s</span></div>
+      <div class="meta"><span>${fmtB(m.size)}</span><span>RAM ~${fmtB(m.ram_needed)}</span><span>~${speed(m)} tok/s${m.gpu_fit ? (m.gpu_fit === "full" ? " · GPU" : ` · ${m.gpu_pct}% GPU`) : ""}</span></div>
       <div class="act">${r ? `<button class="btn primary sm" data-chat="${r.id}">${r.status === "ready" ? "Chat" : "Loading…"}</button><button class="btn danger sm" data-stop="${r.id}">Stop</button>`
         : `<button class="btn primary sm" data-run="${esc(m.id)}" ${S.engines?.installed.length ? "" : "disabled title='Install an engine first'"}>▶ Run</button>`}
         <button class="btn ghost sm" data-launcher="${esc(m.id)}" title="Create a double-click launcher on the stick">Launcher</button>
         <button class="btn ghost sm" data-del="${esc(m.id)}" ${r ? "disabled" : ""}>Delete</button></div></div>`;
   }).join("");
-  if (!S.engines?.installed.length) $("#libList").insertAdjacentHTML("afterbegin", `<div class="notice" style="grid-column:1/-1">No engine installed for this computer yet. <a href="#" data-go="engines">Install one in Engines →</a></div>`);
+  if (!S.engines?.installed.length) $("#libList").insertAdjacentHTML("afterbegin", `<div class="notice" style="grid-column:1/-1">No engine installed for this computer yet. <a href="#" data-go="engines">Install one in Engines</a></div>`);
 }
 
 function renderRunning() {
@@ -405,11 +449,18 @@ async function refreshEngines() {
   const mac = e.os === "darwin";
   const card = (title, kind, variant, desc, rec) => `<div class="card"><div class="nm">${title} ${rec ? '<span class="tag acc">recommended</span>' : ""}</div>
     <p>${desc}</p><div class="row">${has(kind, variant) ? '<span class="tag acc">✔ installed</span>' : "<span></span>"}
-    <button class="btn ${has(kind, variant) ? "ghost" : "primary"} sm" data-install="${kind}" data-variant="${variant}">${has(kind, variant) ? "Update" : "Install"}</button></div></div>`;
+    <button class="btn ${!has(kind, variant) && rec ? "primary" : "ghost"} sm" data-install="${kind}" data-variant="${variant}">${has(kind, variant) ? "Update" : "Install"}</button></div></div>`;
+  const g = e.gpu || {}, best = g.best, rec = g.recommended || "cpu";
+  $("#gpuPanel").innerHTML = best
+    ? `<div class="row" style="justify-content:flex-start;gap:14px"><span style="font-size:28px">▣</span><div><b>${esc(best.name)}</b> · ${best.unified ? "shares " + fmtB(best.vram) + " of system memory" : fmtB(best.vram) + " VRAM"}${best.driver ? " · driver " + esc(best.driver) : ""}${best.max_cuda ? " · CUDA " + best.max_cuda : ""}
+       <div class="hint">${esc(g.reason)}</div></div></div>`
+    : `<div class="hint">${esc(g.reason || "No dedicated GPU found.")} Models run on the CPU.</div>`;
+  const nvidia = best && best.vendor === "nvidia";
   $("#engineCards").innerHTML =
-    card(`llama.cpp · ${mac ? "Metal (Apple GPU)" : "CPU"}`, "llamacpp", mac ? "metal" : "cpu", `Official llama.cpp server for <b>${esc(e.platform)}</b>. Supports the newest model architectures. About 10–40 MB. Install once per OS you use.`, true) +
-    (mac ? "" : card("llama.cpp · Vulkan GPU", "llamacpp", "vulkan", "Uses your graphics card (NVIDIA, AMD or Intel) through Vulkan. Faster if you have a GPU; set GPU layers to 999 in Settings.", false)) +
-    card("llamafile · portable", "llamafile", "portable", "Mozilla's single file that runs on Windows, macOS and Linux (the method from the original video). About 300 MB. Older llama.cpp: some new models won't load.", false);
+    card(`llama.cpp · ${mac ? "Metal (Apple GPU)" : "CPU"}`, "llamacpp", mac ? "metal" : "cpu", `Official llama.cpp server for <b>${esc(e.platform)}</b>. Works on every computer and supports the newest model architectures. About 10–40 MB.`, mac || rec === "cpu") +
+    (mac ? "" : card("llama.cpp · CUDA (NVIDIA)", "llamacpp", "cuda", `The fastest option on NVIDIA GeForce / RTX cards. Downloads the engine plus NVIDIA's CUDA runtime (about 0.5 GB) and picks the CUDA version your driver supports.${nvidia ? "" : " <b>No NVIDIA GPU detected on this computer.</b>"}`, rec === "cuda")) +
+    (mac ? "" : card("llama.cpp · Vulkan GPU", "llamacpp", "vulkan", "Uses AMD, Intel or NVIDIA graphics through Vulkan. A good choice for AMD and Intel Arc cards.", rec === "vulkan")) +
+    card("llamafile · portable", "llamafile", "portable", "Mozilla's single file that runs on Windows, macOS and Linux (the method from the original video). About 300 MB. Older llama.cpp: some new models won't load; runs on the CPU.", false);
   $("#engineList").innerHTML = e.installed.length ? e.installed.map((x) => `<div class="item"><div class="grow"><div class="t">${esc(x.kind)} · ${esc(x.variant)}</div><div class="s">${esc(x.version)} · ${esc(x.platform)} · data/${esc(x.rel)}</div></div>
       ${S.cfg.engine === x.kind && (x.kind !== "llamacpp" || S.cfg.engine_variant === x.variant || x.variant === "metal") ? '<span class="tag acc">in use</span>' : `<button class="btn ghost sm" data-use="${x.kind}" data-variant="${x.variant}">Use this</button>`}</div>`).join("")
     : `<div class="empty">No engine for ${esc(e.platform)} yet.</div>`;
@@ -449,12 +500,15 @@ async function renderDrive() {
 async function loadCfg() { S.cfg = await api("/api/config"); return S.cfg; }
 async function renderSettings() {
   await loadCfg();
+  markAppearance();
   const f = $("#cfgForm");
   for (const [k, v] of Object.entries(S.cfg)) if (f.elements[k]) f.elements[k].value = v;
+  $("#gpuLayersRow").hidden = f.elements.gpu_mode.value !== "manual";
 }
+$("#cfgForm").elements.gpu_mode.addEventListener("change", (e) => ($("#gpuLayersRow").hidden = e.target.value !== "manual"));
 $("#cfgForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const f = e.target, c = {};
+  const f = e.target, c = { ...S.cfg };
   for (const k of Object.keys(S.cfg)) if (f.elements[k]) c[k] = f.elements[k].type === "number" ? +f.elements[k].value : f.elements[k].value;
   try { S.cfg = await api("/api/config", { method: "PUT", body: c }); $("#cfgMsg").textContent = "Saved ✔ (applies to models started from now on)"; } catch (x) { $("#cfgMsg").textContent = x.message; }
 });
@@ -463,6 +517,44 @@ $("#quitBtn").onclick = async () => {
   await api("/api/quit", { method: "POST" }).catch(() => {});
   document.body.innerHTML = `<div style="margin:auto;text-align:center;color:#8fa39d"><h1 style="color:#e6efec">AirGap-LLM stopped</h1><p>All models were unloaded. You can close this tab and safely eject the drive.</p></div>`;
 };
+
+// ------------------------------------------------------------------ appearance
+// Applied instantly and saved on the stick (config.json "ui"), so it travels between computers.
+const lightQuery = matchMedia("(prefers-color-scheme: light)");
+function effectiveTheme() { const t = S.cfg?.ui?.theme || "night"; return t === "system" ? (lightQuery.matches ? "day" : "night") : t; }
+function applyUI(u) {
+  const h = document.documentElement;
+  Object.assign(h.dataset, { theme: u.theme, accent: u.accent, font: u.font, size: u.size, density: u.density, motion: u.reduce_motion ? "reduce" : "full" });
+  markAppearance(); setModeIcon();
+}
+function markAppearance() {
+  const u = S.cfg?.ui; if (!u) return;
+  $$("#appear [data-k]").forEach((g) => g.querySelectorAll("[data-v]").forEach((b) => {
+    const on = b.dataset.v === u[g.dataset.k];
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+  }));
+  $("#reduceMotion").checked = !!u.reduce_motion;
+}
+const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>';
+function setModeIcon() {
+  const day = effectiveTheme() === "day";
+  $("#modeBtn").innerHTML = day ? MOON : SUN;
+  $("#modeBtn").title = day ? "Switch to night" : "Switch to day";
+}
+async function saveUI(patch) {
+  if (!S.cfg) await loadCfg();
+  S.cfg.ui = { ...S.cfg.ui, ...patch };
+  applyUI(S.cfg.ui);
+  try { S.cfg = await api("/api/config", { method: "PUT", body: S.cfg }); } catch (x) { toast(x.message, true); }
+}
+$("#appear").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-v]"), g = b?.closest("[data-k]");
+  if (b && g) saveUI({ [g.dataset.k]: b.dataset.v });
+});
+$("#reduceMotion").addEventListener("change", (e) => saveUI({ reduce_motion: e.target.checked }));
+$("#modeBtn").addEventListener("click", () => saveUI({ theme: effectiveTheme() === "day" ? "night" : "day" }));
+lightQuery.addEventListener("change", setModeIcon);
 
 // ------------------------------------------------------------------ chat
 const C = { chat: null, abort: null, chats: [] };
@@ -621,7 +713,8 @@ $("#composer").addEventListener("submit", async (e) => {
 
 // ------------------------------------------------------------------ boot & polling
 (async function boot() {
-  await Promise.all([refreshSystem(), loadCfg().catch(() => {})]);
+  await Promise.all([refreshSystem(), loadCfg().catch(() => {}), loadEngines()]);
+  setModeIcon();
   refreshOnline();
   const v = location.hash.slice(1);
   show($("#view-" + v) ? v : "home");

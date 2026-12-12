@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-ui="__AIRGAP_UI__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,6 +13,7 @@
   <div class="brand">
     <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="9" y="2" width="14" height="9" rx="1.5" fill="currentColor" opacity=".55"/><rect x="5" y="10" width="22" height="20" rx="3" fill="currentColor"/><circle cx="16" cy="20" r="3.2" fill="var(--bg)"/></svg>
     <div><b>AirGap-LLM</b><small>v__AIRGAP_VERSION__</small></div>
+    <button class="mode-btn" id="modeBtn" title="Switch day / night" aria-label="Switch day or night theme"></button>
   </div>
   <nav id="nav">
     <a data-view="home" class="active"><span>⌂</span>Start</a>
@@ -21,12 +22,22 @@
     <a data-view="library"><span>▤</span>Library</a>
     <a data-view="chat"><span>✎</span>Chat <em id="runBadge" hidden></em></a>
     <a data-view="engines"><span>⚙</span>Engines</a>
-    <a data-view="drive"><span>⛁</span>USB Drive Guide</a>
+    <a data-view="drive"><span>⛁</span>USB drive guide</a>
     <a data-view="settings"><span>☰</span>Settings</a>
   </nav>
   <div class="side-foot">
+    <div class="stick" id="stick" title="Space used on the USB drive">
+      <svg viewBox="0 0 220 56" role="img" aria-label="USB drive space">
+        <defs><clipPath id="stClip"><rect x="34" y="4" width="182" height="48" rx="11"/></clipPath></defs>
+        <rect class="st-plug" x="2" y="15" width="36" height="26" rx="3"/>
+        <rect class="st-pins" x="9" y="21" width="8" height="5" rx="1"/><rect class="st-pins" x="22" y="21" width="8" height="5" rx="1"/>
+        <rect class="st-body" x="34" y="4" width="182" height="48" rx="11"/>
+        <rect class="st-fill" id="stFill" x="34" y="4" width="0" height="48" clip-path="url(#stClip)"/>
+        <circle class="st-led" cx="203" cy="28" r="3.2"/>
+      </svg>
+      <div class="stick-cap"><span id="diskTxt">–</span><b id="diskFs"></b></div>
+    </div>
     <div class="meter"><label>RAM</label><div class="bar"><i id="ramBar"></i></div><span id="ramTxt">–</span></div>
-    <div class="meter"><label>Drive</label><div class="bar"><i id="diskBar"></i></div><span id="diskTxt">–</span></div>
     <div id="netState" class="net">checking network…</div>
   </div>
 </aside>
@@ -123,6 +134,7 @@
   <!-- ============================== ENGINES -->
   <section id="view-engines" class="view">
     <header class="vh"><h1>Engines</h1><p>The engine is the program that runs your models. Install one per operating system you plan to use (they live side by side on the stick).</p></header>
+    <div class="panel"><h3>Graphics card</h3><div id="gpuPanel">Checking…</div></div>
     <div id="engineCards" class="cards eng"></div>
     <div class="panel"><h3>Installed on this drive</h3><div id="engineList" class="list"></div></div>
   </section>
@@ -183,16 +195,57 @@
 
   <!-- ============================== SETTINGS -->
   <section id="view-settings" class="view">
-    <header class="vh"><h1>Settings</h1><p>Saved to the stick (data/config.json).</p></header>
+    <header class="vh"><h1>Settings</h1><p>Saved on the stick, so they follow you to every computer.</p></header>
+    <div class="panel">
+      <h3>Appearance</h3>
+      <div class="appear" id="appear">
+        <span class="lbl">Theme</span>
+        <div class="seg" data-k="theme">
+          <button data-v="day"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>Day</button>
+          <button data-v="night"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>Night</button>
+          <button data-v="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Match computer</button>
+        </div>
+        <span class="lbl">Accent colour</span>
+        <div class="swatches" data-k="accent">
+          <button class="swatch" data-v="mint" title="Mint" style="background:#3fbf8f"></button>
+          <button class="swatch" data-v="cobalt" title="Cobalt" style="background:#5a7cf0"></button>
+          <button class="swatch" data-v="sodium" title="Sodium" style="background:#e3ab2c"></button>
+          <button class="swatch" data-v="violet" title="Violet" style="background:#8d6ef0"></button>
+          <button class="swatch" data-v="rose" title="Rose" style="background:#e5578b"></button>
+        </div>
+        <span class="lbl">Font</span>
+        <div class="seg fontpick" data-k="font">
+          <button data-v="plex" style="font-family:'Plex Sans'">IBM Plex Sans</button>
+          <button data-v="inter" style="font-family:'Inter AG'">Inter</button>
+          <button data-v="atkinson" style="font-family:'Atkinson Next'" title="Designed for easy reading and low vision">Atkinson Hyperlegible</button>
+          <button data-v="serif" style="font-family:'Source Serif AG'">Source Serif</button>
+          <button data-v="system" style="font-family:system-ui">This computer's font</button>
+        </div>
+        <span class="lbl">Text size</span>
+        <div class="seg" data-k="size">
+          <button data-v="s" style="font-size:.8rem">Small</button><button data-v="m">Medium</button>
+          <button data-v="l" style="font-size:1.1rem">Large</button><button data-v="xl" style="font-size:1.22rem">Extra large</button>
+        </div>
+        <span class="lbl">Spacing</span>
+        <div class="seg" data-k="density"><button data-v="comfortable">Comfortable</button><button data-v="compact">Compact</button></div>
+        <span class="lbl">Motion</span>
+        <label class="toggle"><input type="checkbox" id="reduceMotion"> Reduce animations</label>
+      </div>
+    </div>
     <form id="cfgForm" class="panel form">
+      <h3 style="margin:0">Engine and performance</h3>
       <label>Preferred engine
         <select name="engine"><option value="llamacpp">llama.cpp (recommended, newest models)</option><option value="llamafile">llamafile (single portable file)</option></select></label>
       <label>llama.cpp build
-        <select name="engine_variant"><option value="cpu">CPU (works everywhere)</option><option value="vulkan">Vulkan GPU (Windows/Linux with a GPU)</option></select></label>
+        <select name="engine_variant"><option value="cpu">CPU (works everywhere)</option><option value="cuda">CUDA (NVIDIA GPU)</option><option value="vulkan">Vulkan (AMD / Intel / NVIDIA GPU)</option><option value="metal">Metal (Apple Silicon Mac)</option></select>
+        <small>Installing a GPU build in Engines selects it automatically.</small></label>
+      <label>GPU use
+        <select name="gpu_mode"><option value="auto">Auto: put as much of the model on the GPU as fits (recommended)</option><option value="cpu">CPU only</option><option value="manual">Manual: choose the number of layers</option></select>
+        <small>Auto lets llama.cpp measure free graphics memory and split the model between GPU and CPU.</small></label>
       <label>Context size (tokens) <input name="ctx_size" type="number" min="512" max="262144" step="512">
         <small>How much conversation the model remembers. More uses more RAM. 8192 is a good default.</small></label>
       <label>CPU threads <input name="threads" type="number" min="0" max="256"><small>0 = automatic.</small></label>
-      <label>GPU layers <input name="gpu_layers" type="number" min="0" max="999"><small>0 = CPU only. 999 = offload everything (needs the Vulkan build, or a Mac).</small></label>
+      <label id="gpuLayersRow">GPU layers <input name="gpu_layers" type="number" min="0" max="999"><small>How many model layers go on the GPU. 999 = all of them.</small></label>
       <label>Parallel downloads <input name="max_parallel_downloads" type="number" min="1" max="6"><small>Takes effect after restart.</small></label>
       <div class="row"><button class="btn primary">Save</button><span id="cfgMsg" class="hint"></span></div>
     </form>

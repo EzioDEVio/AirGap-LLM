@@ -1,0 +1,42 @@
+name: End-to-end
+# Installs a real engine, downloads a real (tiny) model, runs it and chats with it on
+# Windows, macOS and Linux, exactly like a user would through the app's API.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # weekly: catches upstream llama.cpp / Hugging Face changes
+permissions:
+  contents: read
+jobs:
+  e2e:
+    name: ${{ matrix.engine }} · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        engine: [llamacpp]
+        include:
+          - os: ubuntu-latest
+            engine: llamafile
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Cache downloaded models
+        uses: actions/cache@v4
+        with:
+          path: .e2e-data/models
+          key: e2e-models-${{ matrix.engine }}-v1
+      - name: Run end-to-end test
+        run: go test -run TestEndToEnd -v -timeout 30m .
+        env:
+          AIRGAP_E2E: "1"
+          AIRGAP_E2E_ENGINE: ${{ matrix.engine }}
+          AIRGAP_E2E_DATA: ${{ github.workspace }}/.e2e-data
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -102,11 +102,11 @@ func TestPickFromReleasesSkipsVersionedRelease(t *testing.T) {
 			Digest string `json:"digest"`
 		}{Name: n, Digest: "sha256:abc"})
 	}
-	got, err := pickFromReleases([]ghRelease{versioned, build}, "cpu", "windows", "amd64")
-	if err != nil || got.tag != "b12400" || got.name != "llama-b12400-bin-win-cpu-x64.zip" || got.digest != "abc" {
+	got, err := pickFromReleases([]ghRelease{versioned, build}, "cpu", "windows", "amd64", 0)
+	if err != nil || got.tag != "b12400" || got.files[0].name != "llama-b12400-bin-win-cpu-x64.zip" || got.files[0].digest != "abc" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := pickFromReleases([]ghRelease{versioned}, "cpu", "windows", "amd64"); err == nil {
+	if _, err := pickFromReleases([]ghRelease{versioned}, "cpu", "windows", "amd64", 0); err == nil {
 		t.Fatal("expected error when no release has binaries")
 	}
 }

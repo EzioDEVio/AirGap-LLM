@@ -37,26 +37,30 @@ type Job struct {
 	Files    []DLFile  `json:"files"`
 	Total    int64     `json:"total"`
 	Done     int64     `json:"done"`
-	Status   string    `json:"status"` // queued downloading verifying installing done error canceled
+	Status   string    `json:"status"` // queued downloading installing done error canceled paused
 	Error    string    `json:"error,omitempty"`
 	Speed    float64   `json:"speed"`
 	Current  string    `json:"current"`
 	Created  time.Time `json:"created"`
 	Verified bool      `json:"verified"`
 
-	done   *atomic.Int64
+	done      *atomic.Int64
+	Resumable bool `json:"resumable"`
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	after  func(*Job) error
+	saved  *savedJob // model downloads are remembered on the stick so they survive a restart
 }
 
 type Downloader struct {
-	app  *App
-	mu   sync.Mutex
-	jobs []*Job
-	sem  chan struct{}
-	seq  int
-	http *http.Client
+	app      *App
+	stopping bool // app is quitting: running downloads become "paused", not canceled
+	mu       sync.Mutex
+	jobs     []*Job
+	sem      chan struct{}
+	seq      int
+	http     *http.Client
 }
 
 func NewDownloader(a *App) *Downloader {
@@ -81,21 +85,71 @@ func checkURL(u *url.URL) error {
 	return fmt.Errorf("download host %s is not allowed", h)
 }
 
-func (d *Downloader) Enqueue(j *Job) *Job {
+func (d *Downloader) Enqueue(j *Job) *Job { return d.add(j, true) }
+
+func (d *Downloader) add(j *Job, start bool) *Job {
 	d.mu.Lock()
 	d.seq++
 	j.ID = fmt.Sprintf("j%d", d.seq)
 	j.done = new(atomic.Int64)
 	j.Status = "queued"
-	j.Created = time.Now()
+	if !start {
+		j.Status = "paused"
+		j.done.Store(bytesOnDisk(j.Files))
+	}
+	if j.Created.IsZero() {
+		j.Created = time.Now()
+	}
 	for _, f := range j.Files {
 		j.Total += f.Size
 	}
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	d.jobs = append(d.jobs, j)
 	d.mu.Unlock()
-	go d.run(j)
+	d.persist()
+	if start {
+		go d.run(j)
+	}
 	return j
+}
+
+// bytesOnDisk counts finished files and partial downloads, to show progress of paused jobs.
+func bytesOnDisk(files []DLFile) int64 {
+	var n int64
+	for _, f := range files {
+		if st, err := os.Stat(f.Dest); err == nil {
+			n += st.Size()
+		} else if st, err := os.Stat(f.Dest + ".part"); err == nil {
+			n += st.Size()
+		}
+	}
+	return n
+}
+
+// Resume restarts a paused or failed download; finished files are skipped and partial ones continue.
+func (d *Downloader) Resume(id string) error {
+	d.mu.Lock()
+	var j *Job
+	for _, x := range d.jobs {
+		if x.ID == id {
+			j = x
+		}
+	}
+	if j == nil {
+		d.mu.Unlock()
+		return errors.New("no such download")
+	}
+	if j.Status != "paused" && j.Status != "error" {
+		d.mu.Unlock()
+		return errors.New("this download is not paused or failed")
+	}
+	j.Status, j.Error = "queued", ""
+	j.done.Store(0)
+	j.ctx, j.cancel = context.WithCancel(context.Background())
+	d.mu.Unlock()
+	d.persist()
+	go d.run(j)
+	return nil
 }
 
 func (d *Downloader) set(j *Job, fn func()) {
@@ -105,10 +159,17 @@ func (d *Downloader) set(j *Job, fn func()) {
 }
 
 func (d *Downloader) run(j *Job) {
+	defer d.persist()
 	select {
 	case d.sem <- struct{}{}:
 	case <-j.ctx.Done():
-		d.set(j, func() { j.Status = "canceled" })
+		d.set(j, func() {
+			if d.stopping {
+				j.Status = "paused"
+			} else {
+				j.Status = "canceled"
+			}
+		})
 		return
 	}
 	defer func() { <-d.sem }()
@@ -118,14 +179,19 @@ func (d *Downloader) run(j *Job) {
 		d.set(j, func() { j.Current = f.Name })
 		v, err := d.fetch(j, f)
 		if err != nil {
+			stopping := false
 			d.set(j, func() {
-				if j.ctx.Err() != nil {
+				stopping = d.stopping
+				switch {
+				case j.ctx.Err() != nil && stopping:
+					j.Status = "paused"
+				case j.ctx.Err() != nil:
 					j.Status = "canceled"
-				} else {
+				default:
 					j.Status, j.Error = "error", err.Error()
 				}
 			})
-			if j.ctx.Err() != nil {
+			if j.ctx.Err() != nil && !stopping {
 				for _, f := range j.Files {
 					_ = os.Remove(f.Dest + ".part")
 				}
@@ -280,7 +346,8 @@ func (d *Downloader) Snapshot() []Job {
 	out := make([]Job, 0, len(d.jobs))
 	for _, j := range d.jobs {
 		c := Job{ID: j.ID, Kind: j.Kind, Title: j.Title, Repo: j.Repo, Variant: j.Variant, Files: j.Files,
-			Total: j.Total, Status: j.Status, Error: j.Error, Current: j.Current, Created: j.Created, Verified: j.Verified}
+			Total: j.Total, Status: j.Status, Error: j.Error, Current: j.Current, Created: j.Created, Verified: j.Verified,
+			Resumable: j.Status == "paused" || j.Status == "error"}
 		c.Done = j.done.Load()
 		if c.Done > c.Total && c.Total > 0 {
 			c.Done = c.Total
@@ -294,7 +361,7 @@ func (d *Downloader) Snapshot() []Job {
 func (d *Downloader) pendingBytes() int64 {
 	var n int64
 	for _, j := range d.Snapshot() {
-		if j.Status == "queued" || j.Status == "downloading" {
+		if j.Status == "queued" || j.Status == "downloading" || j.Status == "paused" {
 			n += j.Total - j.Done
 		}
 	}
@@ -307,18 +374,36 @@ func (d *Downloader) Cancel(id string) bool {
 	for _, j := range d.jobs {
 		if j.ID == id {
 			j.cancel()
+			if j.Status == "paused" || j.Status == "error" { // not running: clean up here
+				j.Status = "canceled"
+				for _, f := range j.Files {
+					_ = os.Remove(f.Dest + ".part")
+				}
+				go d.persist()
+			}
 			return true
 		}
 	}
 	return false
 }
 
-func (d *Downloader) CancelAll() {
+// PauseAll is used on quit: unfinished downloads are saved as paused (partial files kept)
+// so they can be resumed next time, then the transfers are stopped.
+func (d *Downloader) PauseAll() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.stopping = true
+	for _, j := range d.jobs {
+		if j.Status == "queued" || j.Status == "downloading" {
+			j.Status = "paused"
+		}
+	}
+	d.mu.Unlock()
+	d.persist()
+	d.mu.Lock()
 	for _, j := range d.jobs {
 		j.cancel()
 	}
+	d.mu.Unlock()
 }
 
 func (d *Downloader) Clear() {
@@ -326,7 +411,7 @@ func (d *Downloader) Clear() {
 	defer d.mu.Unlock()
 	keep := d.jobs[:0]
 	for _, j := range d.jobs {
-		if j.Status == "queued" || j.Status == "downloading" || j.Status == "installing" {
+		if j.Status == "queued" || j.Status == "downloading" || j.Status == "installing" || j.Status == "paused" {
 			keep = append(keep, j)
 		}
 	}
@@ -408,7 +493,7 @@ func (a *App) hStartDownloads(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if a.alreadyQueued(it.Repo, v.Name) {
-			problems = append(problems, fmt.Sprintf("%s is already downloading", v.Name))
+			problems = append(problems, fmt.Sprintf("%s is already in Downloads (resume it there)", v.Name))
 			continue
 		}
 		if fat {
@@ -429,41 +514,39 @@ func (a *App) hStartDownloads(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		reserved += v.Size
-		dir := a.repoDir(it.Repo)
-		job := &Job{Kind: "model", Title: v.Name, Repo: it.Repo, Variant: v.Name}
+		sj := &savedJob{Repo: it.Repo, Variant: v.Name, Title: v.Name}
 		for _, f := range v.Files {
 			base := path.Base(f.Path)
 			if !safeFileRe.MatchString(base) {
 				problems = append(problems, fmt.Sprintf("%s: unsafe file name %q", it.Repo, base))
-				job = nil
+				sj = nil
 				break
 			}
 			segs := strings.Split(f.Path, "/")
 			for i := range segs {
 				segs[i] = url.PathEscape(segs[i])
 			}
-			job.Files = append(job.Files, DLFile{
-				URL:  fmt.Sprintf("%s/%s/resolve/main/%s", hfBase, it.Repo, strings.Join(segs, "/")),
-				Dest: filepath.Join(dir, base), Name: base, Size: f.Size, SHA256: f.SHA256,
+			sj.Files = append(sj.Files, savedFile{
+				URL: fmt.Sprintf("%s/%s/resolve/main/%s", hfBase, it.Repo, strings.Join(segs, "/")),
+				Rel: "models/" + repoDirName(it.Repo) + "/" + base, Name: base, Size: f.Size, SHA256: f.SHA256,
 			})
 		}
-		if job == nil {
+		if sj == nil {
 			continue
 		}
-		meta := variantMeta{Quant: v.Quant, Files: v.Files}
+		sj.Meta = variantMeta{Quant: v.Quant, Files: v.Files}
 		pt, pa, moe := guessParams(path.Base(info.ID))
-		meta.ParamsB, meta.ActiveB, meta.MoE = pt, pa, moe || hasTag(info.Tags, "moe")
+		sj.Meta.ParamsB, sj.Meta.ActiveB, sj.Meta.MoE = pt, pa, moe || hasTag(info.Tags, "moe")
 		if info.GGUF != nil {
-			meta.Arch = info.GGUF.Architecture
+			sj.Meta.Arch = info.GGUF.Architecture
 			if info.GGUF.Total > 0 {
-				meta.ParamsB = float64(info.GGUF.Total) / 1e9
+				sj.Meta.ParamsB = float64(info.GGUF.Total) / 1e9
 			}
 		}
-		repo, vname := it.Repo, v.Name
-		job.after = func(j *Job) error {
-			meta.Verified = j.Verified
-			meta.Downloaded = time.Now()
-			return a.updateMeta(repo, func(m *repoMeta) { m.Variants[vname] = meta })
+		job, err := a.jobFromSaved(sj)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
 		}
 		a.dl.Enqueue(job)
 		started = append(started, v.Name)
@@ -473,7 +556,7 @@ func (a *App) hStartDownloads(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) alreadyQueued(repo, variant string) bool {
 	for _, j := range a.dl.Snapshot() {
-		if j.Repo == repo && j.Variant == variant && (j.Status == "queued" || j.Status == "downloading" || j.Status == "installing") {
+		if j.Repo == repo && j.Variant == variant && (j.Status == "queued" || j.Status == "downloading" || j.Status == "installing" || j.Status == "paused" || j.Status == "error") {
 			return true
 		}
 	}
@@ -483,6 +566,14 @@ func (a *App) alreadyQueued(repo, variant string) bool {
 func (a *App) hCancelDownload(w http.ResponseWriter, r *http.Request) {
 	if !a.dl.Cancel(r.PathValue("id")) {
 		writeErr(w, 404, errors.New("no such download"))
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (a *App) hResumeDownload(w http.ResponseWriter, r *http.Request) {
+	if err := a.dl.Resume(r.PathValue("id")); err != nil {
+		writeErr(w, 409, err)
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})

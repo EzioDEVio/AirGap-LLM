@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ import (
 //   - llamafile: Mozilla's single-file portable build (one file runs on every OS)
 type EngineInfo struct {
 	Kind     string `json:"kind"`
-	Variant  string `json:"variant"` // cpu | vulkan | metal | portable
+	Variant  string `json:"variant"` // cpu | vulkan | cuda | metal | portable
 	Version  string `json:"version"`
 	Platform string `json:"platform"` // e.g. windows-amd64, or "any" for llamafile
 	Rel      string `json:"rel"`      // binary path relative to the data folder
@@ -153,6 +154,9 @@ func githubGet(ctx context.Context, url string, v any) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "AirGap-LLM/"+version)
+	if tok := os.Getenv("GITHUB_TOKEN"); tok != "" { // optional: raises the 60 requests/hour limit (used by CI)
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach GitHub: %w", err)
@@ -164,31 +168,117 @@ func githubGet(ctx context.Context, url string, v any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(v)
 }
 
+type ghAsset struct {
+	name, url, digest string
+	size              int64
+}
+
 type ghAssetPick struct {
-	tag, name, url, digest string
-	size                   int64
+	tag   string
+	files []ghAsset // first is the engine archive; CUDA adds the cudart runtime archive
 }
 
 // pickFromReleases returns the newest release (in API order) that has a matching build.
-func pickFromReleases(rels []ghRelease, variant, goos, goarch string) (ghAssetPick, error) {
+func pickFromReleases(rels []ghRelease, variant, goos, goarch string, maxCUDA float64) (ghAssetPick, error) {
 	var firstErr error
 	for i := range rels {
-		name, dl, digest, size, err := pickLlamaCppAsset(&rels[i], variant, goos, goarch)
-		if err == nil {
-			return ghAssetPick{rels[i].TagName, name, dl, digest, size}, nil
+		var files []ghAsset
+		var err error
+		if variant == "cuda" {
+			files, err = pickCudaAssets(&rels[i], goos, goarch, maxCUDA)
+		} else {
+			var a ghAsset
+			a.name, a.url, a.digest, a.size, err = pickLlamaCppAsset(&rels[i], variant, goos, goarch)
+			files = []ghAsset{a}
 		}
-		if firstErr == nil {
+		if err == nil {
+			return ghAssetPick{rels[i].TagName, files}, nil
+		}
+		if firstErr == nil || errors.Is(err, errDriverTooOld) {
 			firstErr = err
 		}
 	}
 	if firstErr == nil {
 		return ghAssetPick{}, errors.New("no llama.cpp releases found")
 	}
+	if errors.Is(firstErr, errDriverTooOld) {
+		return ghAssetPick{}, firstErr
+	}
 	hint := ""
 	if goos == "darwin" && goarch == "amd64" {
 		hint = " llama.cpp no longer ships Intel-Mac builds: use the llamafile engine."
 	}
 	return ghAssetPick{}, fmt.Errorf("no llama.cpp %s build for %s-%s in the %d most recent releases.%s", variant, goos, goarch, len(rels), hint)
+}
+
+var (
+	cudaAssetRe     = regexp.MustCompile(`cuda-(\d+)\.(\d+)`)
+	errDriverTooOld = errors.New("your NVIDIA driver is too old for the CUDA builds llama.cpp ships — update the driver (nvidia.com/drivers) or use the Vulkan build")
+)
+
+// pickCudaAssets chooses the newest CUDA build the installed NVIDIA driver supports,
+// plus the matching CUDA runtime archive (cudart) that must be extracted next to it.
+func pickCudaAssets(rel *ghRelease, goos, goarch string, maxCUDA float64) ([]ghAsset, error) {
+	osTok := map[string]string{"windows": "-win-", "linux": "-ubuntu-"}[goos]
+	archTok := map[string]string{"amd64": "x64", "arm64": "arm64"}[goarch]
+	if osTok == "" || archTok == "" {
+		return nil, fmt.Errorf("no CUDA builds for %s-%s", goos, goarch)
+	}
+	type cand struct {
+		a   ghAsset
+		ver float64
+		tag string
+	}
+	var engines, runtimes []cand
+	for _, x := range rel.Assets {
+		n := strings.ToLower(x.Name)
+		m := cudaAssetRe.FindStringSubmatch(n)
+		if m == nil || !strings.Contains(n, osTok) || !strings.HasSuffix(n, archTok+".zip") && !strings.HasSuffix(n, archTok+".tar.gz") {
+			continue
+		}
+		major, _ := strconv.Atoi(m[1])
+		minor, _ := strconv.Atoi(m[2])
+		c := cand{ghAsset{x.Name, x.URL, strings.TrimPrefix(x.Digest, "sha256:"), x.Size}, float64(major) + float64(minor)/100, m[1] + "." + m[2]}
+		if strings.HasPrefix(n, "cudart") {
+			runtimes = append(runtimes, c)
+		} else if strings.Contains(n, "-bin-") {
+			engines = append(engines, c)
+		}
+	}
+	if len(engines) == 0 {
+		return nil, fmt.Errorf("no CUDA build for %s-%s in release %s", goos, goarch, rel.TagName)
+	}
+	// CUDA versions compare as major + minor/100 (12.4 -> 12.04, 13.5 -> 13.05). Thanks to CUDA's
+	// minor-version compatibility a driver for 13.0 also runs 13.x builds, so only the major must fit.
+	limit := 0.0
+	if maxCUDA > 0 {
+		limit = float64(int(maxCUDA)) + 0.99
+	}
+	var best *cand
+	for i := range engines {
+		c := &engines[i]
+		if maxCUDA > 0 && c.ver > limit {
+			continue
+		}
+		// Known driver: newest it supports. Unknown driver: oldest (most compatible).
+		if best == nil || (maxCUDA > 0 && c.ver > best.ver) || (maxCUDA == 0 && c.ver < best.ver) {
+			best = c
+		}
+	}
+	if best == nil {
+		return nil, errDriverTooOld
+	}
+	files := []ghAsset{best.a}
+	for _, r := range runtimes {
+		if r.tag == best.tag {
+			files = append(files, r.a)
+			break
+		}
+	}
+	if len(files) == 1 {
+		return nil, fmt.Errorf("CUDA %s runtime archive missing in release %s", best.tag, rel.TagName)
+	}
+	return files, nil
 }
 
 var gpuWords = []string{"cuda", "cudart", "hip", "rocm", "sycl", "opencl", "adreno", "kompute", "musa", "openvino", "vulkan",
@@ -259,7 +349,9 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 		if runtime.GOOS == "darwin" {
 			variant = "metal" // macOS builds include Metal GPU support
 		}
-		if variant != "vulkan" && variant != "metal" {
+		switch variant {
+		case "vulkan", "metal", "cuda":
+		default:
 			variant = "cpu"
 		}
 		rels, err := recentReleases(ctx, "ggml-org/llama.cpp")
@@ -270,26 +362,45 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 		if pick == "metal" {
 			pick = "cpu"
 		}
-		found, err := pickFromReleases(rels, pick, runtime.GOOS, runtime.GOARCH)
+		maxCUDA := 0.0
+		if variant == "cuda" {
+			g := detectGPU()
+			if g.Best == nil || g.Best.Vendor != "nvidia" {
+				return nil, errors.New("no NVIDIA GPU detected on this computer — use the CPU or Vulkan build")
+			}
+			maxCUDA = g.Best.MaxCUDA
+		}
+		found, err := pickFromReleases(rels, pick, runtime.GOOS, runtime.GOARCH, maxCUDA)
 		if err != nil {
 			return nil, err
 		}
-		name, dl, digest, size := found.name, found.url, found.digest, found.size
-		rel := &ghRelease{TagName: found.tag}
-		tmp := filepath.Join(e.app.Data, "engines", "_download", name)
 		dest := filepath.Join(e.app.Data, "engines", "llama.cpp", platformKey()+"-"+variant)
-		job := &Job{Kind: "engine", Title: fmt.Sprintf("llama.cpp %s (%s, %s)", rel.TagName, variant, platformKey()),
-			Files: []DLFile{{URL: dl, Dest: tmp, Name: name, Size: size, SHA256: digest}}}
-		tag := rel.TagName
+		job := &Job{Kind: "engine", Title: fmt.Sprintf("llama.cpp %s (%s, %s)", found.tag, variant, platformKey())}
+		var tmps []string
+		for _, f := range found.files {
+			tmp := filepath.Join(e.app.Data, "engines", "_download", f.name)
+			tmps = append(tmps, tmp)
+			job.Files = append(job.Files, DLFile{URL: f.url, Dest: tmp, Name: f.name, Size: f.size, SHA256: f.digest})
+		}
+		tag := found.tag
 		job.after = func(j *Job) error {
-			defer os.Remove(tmp)
+			defer func() {
+				for _, t := range tmps {
+					os.Remove(t)
+				}
+			}()
 			_ = os.RemoveAll(dest)
-			if err := extractArchive(tmp, dest); err != nil {
-				return fmt.Errorf("extract failed: %w", err)
+			for _, t := range tmps { // CUDA: engine + runtime DLLs go in the same folder
+				if err := extractArchive(t, dest); err != nil {
+					return fmt.Errorf("extract failed: %w", err)
+				}
 			}
 			bin := findFile(dest, map[bool]string{true: "llama-server.exe", false: "llama-server"}[runtime.GOOS == "windows"])
 			if bin == "" {
 				return errors.New("llama-server was not found in the downloaded archive")
+			}
+			if len(tmps) > 1 { // runtime libraries must sit next to llama-server
+				flattenInto(dest, filepath.Dir(bin))
 			}
 			if runtime.GOOS != "windows" {
 				_ = filepath.WalkDir(dest, func(p string, d fs.DirEntry, err error) error {
@@ -300,7 +411,15 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 				})
 			}
 			rel, _ := filepath.Rel(e.app.Data, bin)
-			return e.register(EngineInfo{Kind: "llamacpp", Variant: variant, Version: tag, Platform: platformKey(), Rel: filepath.ToSlash(rel)})
+			if err := e.register(EngineInfo{Kind: "llamacpp", Variant: variant, Version: tag, Platform: platformKey(), Rel: filepath.ToSlash(rel)}); err != nil {
+				return err
+			}
+			if variant == "cuda" || variant == "vulkan" { // a GPU build you just installed is the one you want to use
+				c := e.app.Config()
+				c.Engine, c.EngineVariant = "llamacpp", variant
+				_ = e.app.SaveConfig(c)
+			}
+			return nil
 		}
 		return e.app.dl.Enqueue(job), nil
 
@@ -326,6 +445,20 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 		return e.app.dl.Enqueue(job), nil
 	}
 	return nil, errors.New("unknown engine kind")
+}
+
+// flattenInto moves shared libraries (.dll/.so*/.dylib) found anywhere under root into dir.
+func flattenInto(root, dir string) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Dir(p) == dir {
+			return nil
+		}
+		n := strings.ToLower(d.Name())
+		if strings.HasSuffix(n, ".dll") || strings.Contains(n, ".so") || strings.HasSuffix(n, ".dylib") {
+			_ = os.Rename(p, filepath.Join(dir, d.Name()))
+		}
+		return nil
+	})
 }
 
 func findFile(root, name string) string {
@@ -465,7 +598,7 @@ func (a *App) hEngines(w http.ResponseWriter, r *http.Request) {
 	if e, err := a.engines.Pick(a.Config()); err == nil {
 		active = e.Kind + "/" + e.Variant
 	}
-	writeJSON(w, map[string]any{"platform": platformKey(), "installed": inst, "active": active, "os": runtime.GOOS})
+	writeJSON(w, map[string]any{"platform": platformKey(), "installed": inst, "active": active, "os": runtime.GOOS, "gpu": detectGPU()})
 }
 
 func (a *App) hInstallEngine(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,9 @@ type InstalledModel struct {
 	TokS     float64  `json:"tok_s"`
 	RAMNeed  int64    `json:"ram_needed"`
 	Fit      string   `json:"fit"`
+	GPUFit   string   `json:"gpu_fit"`
+	GPUPct   int      `json:"gpu_pct"`
+	GPUTokS  float64  `json:"gpu_tok_s"`
 	files    []string // absolute paths of every part
 	mainFile string
 }
@@ -101,7 +104,12 @@ var firstPartRe = regexp.MustCompile(`(?i)-00001-of-\d{5}\.gguf$`)
 func (a *App) scanModels() []InstalledModel {
 	var out []InstalledModel
 	ram := int64(a.systemInfo().RAMTotal)
-	ctx := a.Config().CtxSize
+	cfg := a.Config()
+	ctx := cfg.CtxSize
+	gpu := detectGPU().Best
+	if cfg.GPUMode == "cpu" {
+		gpu = nil
+	}
 	add := func(abs, repo, source string) {
 		base := filepath.Base(abs)
 		lb := strings.ToLower(base)
@@ -151,18 +159,8 @@ func (a *App) scanModels() []InstalledModel {
 				ratio = im.ActiveB / im.ParamsB
 			}
 		}
-		if size > 0 {
-			im.TokS = assumedBandwidth / (float64(size) * ratio)
-		}
-		im.RAMNeed = ramNeeded(size, ctx)
-		switch {
-		case ram == 0 || im.RAMNeed <= ram*70/100:
-			im.Fit = "good"
-		case im.RAMNeed <= ram*92/100:
-			im.Fit = "tight"
-		default:
-			im.Fit = "no"
-		}
+		e := estimateRun(size, ratio, ctx, ram, gpu)
+		im.RAMNeed, im.Fit, im.TokS, im.GPUFit, im.GPUPct, im.GPUTokS = e.RAMNeeded, e.Fit, e.CPUTokS, e.GPUFit, e.GPUPct, e.GPUTokS
 		out = append(out, im)
 	}
 

@@ -133,9 +133,7 @@ func (r *Runner) Start(modelID string, ctxSize int) (*Instance, error) {
 	if cfg.Threads > 0 {
 		args = append(args, "-t", strconv.Itoa(cfg.Threads))
 	}
-	if cfg.GPULayers > 0 {
-		args = append(args, "-ngl", strconv.Itoa(cfg.GPULayers))
-	}
+	args = append(args, gpuArgs(cfg, isLF)...)
 	cmd := engineCommand(eng.Path, isLF, args)
 	cmd.Dir = filepath.Dir(eng.Path)
 	cmd.Env = os.Environ()
@@ -177,6 +175,22 @@ func (r *Runner) Start(modelID string, ctxSize int) (*Instance, error) {
 	}()
 	go r.waitReady(in)
 	return in, nil
+}
+
+// gpuArgs: in "auto" mode llama.cpp offloads as many layers as fit in free VRAM by itself
+// (its -ngl default is "auto" with --fit on), so nothing is passed. llamafile stays on the CPU
+// unless the user sets a layer count, because its GPU support is less predictable.
+func gpuArgs(cfg Config, isLlamafile bool) []string {
+	switch cfg.GPUMode {
+	case "cpu":
+		if isLlamafile {
+			return nil
+		}
+		return []string{"-ngl", "0"}
+	case "manual":
+		return []string{"-ngl", strconv.Itoa(cfg.GPULayers)}
+	}
+	return nil
 }
 
 func (r *Runner) waitReady(in *Instance) {

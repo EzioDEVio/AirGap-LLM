@@ -14,6 +14,7 @@
   <a href="https://github.com/EzioDEVio/AirGap-LLM/releases/latest"><img src="https://img.shields.io/github/v/release/EzioDEVio/AirGap-LLM?color=10b981&label=release" alt="Latest release"></a>
   <a href="https://github.com/EzioDEVio/AirGap-LLM/releases"><img src="https://img.shields.io/github/downloads/EzioDEVio/AirGap-LLM/total?color=10b981" alt="Downloads"></a>
   <a href="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/ci.yml"><img src="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/e2e.yml"><img src="https://github.com/EzioDEVio/AirGap-LLM/actions/workflows/e2e.yml/badge.svg" alt="End-to-end test"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34d399" alt="Platforms">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/EzioDEVio/AirGap-LLM?color=34d399" alt="MIT license"></a>
   <a href="https://github.com/EzioDEVio/AirGap-LLM/stargazers"><img src="https://img.shields.io/github/stars/EzioDEVio/AirGap-LLM?style=social" alt="GitHub stars"></a>
@@ -48,10 +49,12 @@ https://github.com/user-attachments/assets/8c30f038-a08d-4645-bf05-310f8fc7d6c6
 **What you get:**
 
 - **Discover** GGUF models live from Hugging Face, with **hover advice for the computer you're on**: file size, RAM needed, whether it fits, and a tokens/second estimate for every quantization.
-- **Download several models at once.** Downloads resume after interruptions and are checked against Hugging Face's SHA-256 hashes.
-- **One-click engines**: official **llama.cpp** builds (CPU, Vulkan GPU, Apple Metal) or Mozilla's single-file **llamafile**.
+- **Download several models at once.** Downloads resume after interruptions (even after closing the app) and are checked against Hugging Face's SHA-256 hashes.
+- **Uses your graphics card automatically:** detects NVIDIA, AMD, Intel and Apple GPUs, recommends the right engine (CUDA, Vulkan or Metal), and puts as much of the model on the GPU as fits.
+- **One-click engines**: official **llama.cpp** builds (CPU, CUDA, Vulkan, Apple Metal) or Mozilla's single-file **llamafile**.
 - **Run several models and chat with them in one window.** Replies stream live, reasoning folds into a collapsible block, and chats are saved **on the stick, not on the computer**.
 - **Take it anywhere:** plug the stick into another Windows, macOS or Linux machine and carry on.
+- **Make it yours:** day and night themes, accent colours, fonts (including Atkinson Hyperlegible for easy reading), text size and spacing. Saved on the stick, so they follow you too.
 
 > AirGap-LLM grew out of the classic "run an LLM from a USB flash drive with llamafile" method (download llamafile, rename it to `.exe`, download a GGUF, write a `.bat`). It handles all of those steps from one UI and adds model advice, verified downloads, multi-model support and a built-in chat.
 
@@ -104,11 +107,29 @@ When you hover a model, AirGap-LLM reads that repository's file list and GGUF me
 | Engine | Best for | Notes |
 |---|---|---|
 | **llama.cpp – CPU** (default) | Every computer | Official `llama-server` build for each OS. Supports the newest architectures. Install once per OS you use. |
-| **llama.cpp – Vulkan** | Windows/Linux with any GPU | Set **GPU layers = 999** in Settings. |
+| **llama.cpp – CUDA** | NVIDIA GeForce / RTX | Fastest on NVIDIA. Downloads the engine plus NVIDIA's CUDA runtime (about 0.5 GB) and picks the CUDA version your driver supports. |
+| **llama.cpp – Vulkan** | AMD, Intel Arc, any GPU | Works with any modern graphics driver. |
 | **llama.cpp – macOS** | Apple Silicon | Includes Metal GPU support. (llama.cpp no longer ships Intel-Mac builds; use llamafile there.) |
 | **llamafile** | One file for all OSes | Convenient, but it bundles an older llama.cpp, so many 2025–2026 models won't load. |
 
 Engines are downloaded from the official GitHub releases (`ggml-org/llama.cpp`, `Mozilla-Ocho/llamafile`) and checked against the SHA-256 digests GitHub publishes for release assets when those are available.
+
+## Using your graphics card
+
+AirGap-LLM checks the computer's graphics card when it starts (the **Engines** tab shows what it found) and recommends a build:
+
+| Your GPU | Recommended engine |
+|---|---|
+| NVIDIA (GeForce, RTX) | **llama.cpp – CUDA** |
+| AMD Radeon, Intel Arc | **llama.cpp – Vulkan** |
+| Apple Silicon Mac | **llama.cpp – macOS** (Metal is built in) |
+| None / integrated graphics | **llama.cpp – CPU** |
+
+Installing a GPU build selects it automatically. With **Settings → GPU use → Auto** (the default), llama.cpp measures free graphics memory and puts as much of the model on the GPU as fits; the rest runs on the CPU. The hover advice shows this too: **✔ fits · GPU** means the whole model fits in VRAM, **· 60% GPU** means it is split.
+
+As a rule of thumb, a model that fits entirely in VRAM runs several times faster than on the CPU. An 8 GB laptop GPU (e.g. RTX 4060/4070 Laptop) runs 7–8B models at Q4 fully on the GPU.
+
+**Note for laptops:** plug in and use a high-performance power mode; on battery, Windows may keep the dedicated GPU asleep.
 
 ## USB drive guide
 
@@ -169,20 +190,23 @@ Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which build
 
 `tools/fake-llama-server` is a tiny stand-in for `llama-server`. It lets you test the run/chat flow without downloading an engine or a model.
 
+**End-to-end test.** `AIRGAP_E2E=1 go test -run TestEndToEnd -v -timeout 30m .` does what a user does through the app's API: installs llama.cpp from GitHub, downloads a tiny model from Hugging Face, starts it and chats with it. The [End-to-end workflow](.github/workflows/e2e.yml) runs it on Windows, macOS and Linux on every push and weekly. Set `AIRGAP_E2E_ENGINE=llamafile` to test llamafile instead, or `AIRGAP_E2E_ENGINE_PATH=<binary>` to use a local llama-server.
+
 ## Troubleshooting
 
 - **"Engine exited"** when starting a model: open **Log** in the Library. Common causes are too little free RAM, or a model architecture the engine doesn't know (update llama.cpp from the Engines tab, or don't use llamafile for it).
+- **CUDA engine won't start / "driver too old":** update the NVIDIA driver from nvidia.com/drivers, or use the Vulkan build.
+- **A download stopped** (closed app, lost Wi-Fi, unplugged stick): open **Downloads** and press **Resume**; it continues from where it stopped.
 - **Linux: permission denied:** some systems mount USB drives `noexec`. Remount with `exec`, or copy the stick's contents to a local folder.
 - **macOS: "cannot be opened because the developer cannot be verified":** right-click `Start-macOS.command` → Open. The launcher clears quarantine on AirGap-LLM's own files.
 - **Gated models** (some Llama/Gemma repos) need a Hugging Face login, which isn't supported yet. Pick an ungated GGUF repo (e.g. from `ggml-org`, `unsloth`, `bartowski`).
 
 ## Roadmap
 
-- Image input for vision models (mmproj)
-- "Chat with your documents" folder on the stick (local RAG)
-- Optional encrypted data folder
-- Hugging Face token support for gated models
-- Export/import of chats as Markdown
+- **v0.3:** "chat with your documents" folder on the stick (local RAG), image input for vision models, optional local OpenAI-compatible API, prompt presets and chat export
+- **v0.4:** optional encrypted data folder, Arabic and Farsi interface, signed Windows builds, Hugging Face token for gated models, in-app updates
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## License
 

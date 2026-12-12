@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -16,16 +17,57 @@ import (
 
 // Config is persisted to data/config.json on the drive.
 type Config struct {
-	Engine        string `json:"engine"`         // preferred engine: "llamacpp" or "llamafile"
-	EngineVariant string `json:"engine_variant"` // llama.cpp build: "cpu" or "vulkan"
-	Threads       int    `json:"threads"`        // 0 = engine default
-	CtxSize       int    `json:"ctx_size"`       // context window for new model runs
-	GPULayers     int    `json:"gpu_layers"`     // 0 = CPU only; 999 = offload all (needs GPU build)
-	MaxParallel   int    `json:"max_parallel_downloads"`
+	Engine        string  `json:"engine"`         // preferred engine: "llamacpp" or "llamafile"
+	EngineVariant string  `json:"engine_variant"` // llama.cpp build: "cpu", "vulkan" or "cuda" (macOS: metal)
+	Threads       int     `json:"threads"`        // 0 = engine default
+	CtxSize       int     `json:"ctx_size"`       // context window for new model runs
+	GPUMode       string  `json:"gpu_mode"`       // auto (engine fits layers to free VRAM) | cpu | manual
+	GPULayers     int     `json:"gpu_layers"`     // used when GPUMode is "manual"
+	MaxParallel   int     `json:"max_parallel_downloads"`
+	UI            UIPrefs `json:"ui"`
+}
+
+// UIPrefs are the Appearance settings. They live on the stick, so they follow you between computers.
+type UIPrefs struct {
+	Theme        string `json:"theme"`   // day | night | system
+	Accent       string `json:"accent"`  // mint | cobalt | sodium | violet | rose
+	Font         string `json:"font"`    // plex | inter | atkinson | serif | system
+	Size         string `json:"size"`    // s | m | l | xl
+	Density      string `json:"density"` // comfortable | compact
+	ReduceMotion bool   `json:"reduce_motion"`
+}
+
+func pickOne(v string, allowed ...string) string {
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return allowed[0]
+}
+
+func (u UIPrefs) normalized() UIPrefs {
+	u.Theme = pickOne(u.Theme, "night", "day", "system")
+	u.Accent = pickOne(u.Accent, "mint", "cobalt", "sodium", "violet", "rose")
+	u.Font = pickOne(u.Font, "plex", "inter", "atkinson", "serif", "system")
+	u.Size = pickOne(u.Size, "m", "s", "l", "xl")
+	u.Density = pickOne(u.Density, "comfortable", "compact")
+	return u
+}
+
+// htmlAttrs renders the preferences as attributes on <html>, so the first paint is already right.
+func (u UIPrefs) htmlAttrs() string {
+	u = u.normalized()
+	motion := "full"
+	if u.ReduceMotion {
+		motion = "reduce"
+	}
+	return fmt.Sprintf(`data-theme="%s" data-accent="%s" data-font="%s" data-size="%s" data-density="%s" data-motion="%s"`,
+		u.Theme, u.Accent, u.Font, u.Size, u.Density, motion)
 }
 
 func defaultConfig() Config {
-	return Config{Engine: "llamacpp", EngineVariant: "cpu", CtxSize: 8192, MaxParallel: 2}
+	return Config{Engine: "llamacpp", EngineVariant: "cpu", GPUMode: "auto", CtxSize: 8192, MaxParallel: 2}
 }
 
 type App struct {
@@ -59,15 +101,21 @@ func NewApp(root, data string) (*App, error) {
 	if raw, err := os.ReadFile(filepath.Join(data, "config.json")); err == nil {
 		_ = json.Unmarshal(raw, &a.cfg)
 	}
+	if a.cfg.GPUMode == "" { // configs from v0.1 had no GPU mode: let the engine decide
+		a.cfg.GPUMode = "auto"
+	}
+	a.cfg.UI = a.cfg.UI.normalized()
 	if a.cfg.CtxSize <= 0 {
 		a.cfg.CtxSize = 8192
 	}
 	if a.cfg.MaxParallel <= 0 {
 		a.cfg.MaxParallel = 2
 	}
+	go detectGPU() // warm the cache: probing the GPU can take a second or two on Windows
 	a.hf = NewHFClient()
 	a.engines = NewEngines(a)
 	a.dl = NewDownloader(a)
+	a.dl.loadSaved()
 	a.run = NewRunner(a)
 	return a, nil
 }
@@ -82,8 +130,15 @@ func (a *App) SaveConfig(c Config) error {
 	if c.Engine != "llamacpp" && c.Engine != "llamafile" {
 		return errors.New("engine must be llamacpp or llamafile")
 	}
-	if c.EngineVariant != "cpu" && c.EngineVariant != "vulkan" {
+	switch c.EngineVariant {
+	case "cpu", "vulkan", "cuda", "metal":
+	default:
 		c.EngineVariant = "cpu"
+	}
+	switch c.GPUMode {
+	case "auto", "cpu", "manual":
+	default:
+		c.GPUMode = "auto"
 	}
 	if c.CtxSize < 512 || c.CtxSize > 262144 {
 		return errors.New("context size must be between 512 and 262144")
@@ -91,6 +146,7 @@ func (a *App) SaveConfig(c Config) error {
 	if c.Threads < 0 || c.Threads > 256 || c.GPULayers < 0 || c.GPULayers > 999 {
 		return errors.New("threads or GPU layers out of range")
 	}
+	c.UI = c.UI.normalized()
 	if c.MaxParallel < 1 || c.MaxParallel > 6 {
 		c.MaxParallel = 2
 	}
@@ -102,7 +158,7 @@ func (a *App) SaveConfig(c Config) error {
 }
 
 func (a *App) Shutdown() {
-	a.dl.CancelAll()
+	a.dl.PauseAll()
 	a.run.StopAll()
 }
 
@@ -132,6 +188,7 @@ func (a *App) routes() http.Handler {
 	api.HandleFunc("POST /api/downloads", a.hStartDownloads)
 	api.HandleFunc("DELETE /api/downloads/{id}", a.hCancelDownload)
 	api.HandleFunc("POST /api/downloads/clear", a.hClearDownloads)
+	api.HandleFunc("POST /api/downloads/{id}/resume", a.hResumeDownload)
 
 	api.HandleFunc("GET /api/models", a.hModels)
 	api.HandleFunc("DELETE /api/models", a.hDeleteModel)
@@ -188,7 +245,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -201,6 +258,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	page := strings.Replace(string(raw), "__AIRGAP_TOKEN__", a.token, 1)
 	page = strings.Replace(page, "__AIRGAP_VERSION__", strings.TrimPrefix(version, "v"), -1)
+	page = strings.Replace(page, `data-ui="__AIRGAP_UI__"`, a.Config().UI.htmlAttrs(), 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(page))

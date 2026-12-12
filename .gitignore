@@ -6,3 +6,4 @@
 /data/
 *.gguf
 *.part
+/.e2e-data/
