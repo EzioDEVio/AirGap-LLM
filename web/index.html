@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="airgap-token" content="__AIRGAP_TOKEN__">
+<title>AirGap-LLM</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='9' y='2' width='14' height='9' rx='1.5' fill='%2334d399'/%3E%3Crect x='5' y='10' width='22' height='20' rx='3' fill='%2310b981'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<aside class="side">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="9" y="2" width="14" height="9" rx="1.5" fill="currentColor" opacity=".55"/><rect x="5" y="10" width="22" height="20" rx="3" fill="currentColor"/><circle cx="16" cy="20" r="3.2" fill="var(--bg)"/></svg>
+    <div><b>AirGap-LLM</b><small>v__AIRGAP_VERSION__</small></div>
+  </div>
+  <nav id="nav">
+    <a data-view="home" class="active"><span>⌂</span>Start</a>
+    <a data-view="discover"><span>⌕</span>Discover</a>
+    <a data-view="downloads"><span>↓</span>Downloads <em id="dlBadge" hidden></em></a>
+    <a data-view="library"><span>▤</span>Library</a>
+    <a data-view="chat"><span>✎</span>Chat <em id="runBadge" hidden></em></a>
+    <a data-view="engines"><span>⚙</span>Engines</a>
+    <a data-view="drive"><span>⛁</span>USB Drive Guide</a>
+    <a data-view="settings"><span>☰</span>Settings</a>
+  </nav>
+  <div class="side-foot">
+    <div class="meter"><label>RAM</label><div class="bar"><i id="ramBar"></i></div><span id="ramTxt">–</span></div>
+    <div class="meter"><label>Drive</label><div class="bar"><i id="diskBar"></i></div><span id="diskTxt">–</span></div>
+    <div id="netState" class="net">checking network…</div>
+  </div>
+</aside>
+
+<main>
+  <!-- ============================== HOME -->
+  <section id="view-home" class="view active">
+    <header class="vh"><h1>Your offline AI, on a stick</h1><p>Everything runs on this computer from your USB drive. Nothing you type leaves the machine.</p></header>
+    <div class="steps" id="steps"></div>
+    <div class="grid2">
+      <div class="panel"><h3>This computer</h3><div id="homeSys" class="kv"></div></div>
+      <div class="panel"><h3>How it works</h3>
+        <ol class="how">
+          <li><b>Engine</b>: a small program (llama.cpp or llamafile) that runs models. Downloaded once to the stick.</li>
+          <li><b>Models</b>: GGUF files from Hugging Face. Pick them in Discover; hover any model for advice for <i>this</i> PC.</li>
+          <li><b>Run &amp; chat</b>: the model loads from the stick into RAM. Chat right here, fully offline.</li>
+          <li><b>Take it anywhere</b>: plug the stick into another Windows, Mac or Linux computer and start the matching launcher.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== DISCOVER -->
+  <section id="view-discover" class="view">
+    <header class="vh"><h1>Discover models</h1><p>Live from Hugging Face (GGUF only). Hover a model for size, speed and fit advice; click it to choose files.</p></header>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search models, e.g. qwen3, gemma, llama, coder, phi…" autocomplete="off">
+      <select id="sort">
+        <option value="downloads">Most downloaded</option>
+        <option value="trendingScore">Trending</option>
+        <option value="likes">Most liked</option>
+        <option value="lastModified">Recently updated</option>
+      </select>
+      <button id="searchBtn" class="btn primary">Search</button>
+    </div>
+    <div class="chips" id="chips">
+      <button data-f="all" class="on">All</button>
+      <button data-f="fits">Fits this PC</button>
+      <button data-f="small">Small ≤ 4B</button>
+      <button data-f="medium">Medium 5–15B</button>
+      <button data-f="large">Large &gt; 15B</button>
+      <button data-f="moe">MoE (fast)</button>
+      <button data-f="Coding">Coding</button>
+      <button data-f="Reasoning">Reasoning</button>
+      <button data-f="Vision">Vision</button>
+    </div>
+    <div id="offlineNote" class="notice" hidden>You appear to be offline. Discover needs internet; your Library and Chat work fully offline.</div>
+    <div id="results" class="cards"></div>
+    <div class="center"><button id="moreBtn" class="btn ghost" hidden>Load more</button></div>
+  </section>
+
+  <!-- ============================== DOWNLOADS -->
+  <section id="view-downloads" class="view">
+    <header class="vh row"><div><h1>Downloads</h1><p>Downloads resume if interrupted and are checked against Hugging Face's SHA-256 before they are marked done.</p></div>
+      <button id="clearDl" class="btn ghost">Clear finished</button></header>
+    <div id="dlList" class="list"></div>
+  </section>
+
+  <!-- ============================== LIBRARY -->
+  <section id="view-library" class="view">
+    <header class="vh row"><div><h1>Library</h1><p>Models stored on this drive. Run several at once if you have the RAM.</p></div>
+      <button id="refreshLib" class="btn ghost">Refresh</button></header>
+    <h3 class="sub">Running</h3>
+    <div id="runList" class="list"></div>
+    <h3 class="sub">On the drive</h3>
+    <div id="libList" class="cards lib"></div>
+  </section>
+
+  <!-- ============================== CHAT -->
+  <section id="view-chat" class="view chatview">
+    <div class="chatside">
+      <button id="newChat" class="btn primary wide">+ New chat</button>
+      <div id="chatList" class="chatlist"></div>
+      <p class="hint">Chats are saved on the USB drive, not on this computer.</p>
+    </div>
+    <div class="chatmain">
+      <div class="chatbar">
+        <select id="chatModel"></select>
+        <button id="sysToggle" class="btn ghost sm">System prompt</button>
+        <label class="inl">Temp <input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+        <label class="inl">Max tokens <input id="maxTok" type="number" min="16" max="32768" step="16" value="2048"></label>
+        <span id="chatStat" class="stat"></span>
+      </div>
+      <textarea id="sysPrompt" class="sys" hidden placeholder="System prompt, e.g. You are a concise assistant.">You are a helpful, concise assistant running fully offline.</textarea>
+      <div id="msgs" class="msgs"><div class="empty" id="chatEmpty"></div></div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <button id="sendBtn" class="btn primary" type="submit">Send</button>
+        <button id="stopBtn" class="btn danger" type="button" hidden>Stop</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============================== ENGINES -->
+  <section id="view-engines" class="view">
+    <header class="vh"><h1>Engines</h1><p>The engine is the program that runs your models. Install one per operating system you plan to use (they live side by side on the stick).</p></header>
+    <div id="engineCards" class="cards eng"></div>
+    <div class="panel"><h3>Installed on this drive</h3><div id="engineList" class="list"></div></div>
+  </section>
+
+  <!-- ============================== DRIVE GUIDE -->
+  <section id="view-drive" class="view">
+    <header class="vh"><h1>USB drive guide</h1><p>What to buy, how to format it, and how big a model this computer can run.</p></header>
+    <div class="panel"><h3>Your drive right now</h3><div id="driveNow"></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>Choosing a drive</h3>
+        <table class="tbl">
+          <tr><th>Drive size</th><th>Good for</th></tr>
+          <tr><td>32 GB</td><td>1–2 small models (≤ 4B). Tight.</td></tr>
+          <tr><td><b>64 GB</b></td><td>Recommended minimum: a few small/medium models (e.g. 4B + 8B).</td></tr>
+          <tr><td>128 GB</td><td>Several 8–14B models plus a 30B MoE.</td></tr>
+          <tr><td>256 GB+</td><td>A full collection, including large quantized models.</td></tr>
+        </table>
+        <ul class="tips">
+          <li><b>USB 3.x (USB 3.0/3.1/3.2) or USB-C</b>. USB 2.0 works but loading an 8B model can take minutes.</li>
+          <li>A <b>portable USB SSD</b> loads models 3–10× faster than a typical flash stick. Same setup works.</li>
+          <li>Plug into a USB 3 port: usually blue, or marked <b>SS</b>.</li>
+          <li>The model is copied into RAM when it starts, so chat speed depends on the computer, not the stick.</li>
+        </ul>
+      </div>
+      <div class="panel"><h3>Format: use exFAT</h3>
+        <table class="tbl">
+          <tr><th>Format</th><th>Windows</th><th>macOS</th><th>Linux</th><th>Files &gt; 4 GB</th></tr>
+          <tr class="good"><td><b>exFAT</b></td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+          <tr><td>NTFS</td><td>✔</td><td>read-only</td><td>✔</td><td>✔</td></tr>
+          <tr class="bad"><td>FAT32</td><td>✔</td><td>✔</td><td>✔</td><td>✘ blocks most models</td></tr>
+          <tr><td>APFS / ext4</td><td>✘</td><td colspan="2">one OS only</td><td>✔</td></tr>
+        </table>
+        <p class="warn">Formatting erases the drive. Copy anything you need off it first.</p>
+        <details open><summary>Windows</summary><ol><li>Open File Explorer → This PC.</li><li>Right-click the USB drive → <b>Format…</b></li><li>File system: <b>exFAT</b>, allocation unit: Default, tick Quick Format.</li><li>Click Start.</li></ol></details>
+        <details><summary>macOS</summary><ol><li>Open <b>Disk Utility</b>, choose View → Show All Devices.</li><li>Select the USB device (the top-level entry) → <b>Erase</b>.</li><li>Format: <b>ExFAT</b>, Scheme: <b>Master Boot Record</b> (best Windows compatibility).</li></ol></details>
+        <details><summary>Linux</summary><ol><li>Find the device with <code>lsblk</code> (e.g. /dev/sdb1). Double-check it!</li><li><code>sudo umount /dev/sdX1 &amp;&amp; sudo mkfs.exfat -n AIRGAP /dev/sdX1</code></li><li>Or use GNOME Disks → Format Partition → Other → exFAT.</li></ol></details>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h3>What can this computer run?</h3><div id="ramGuide"></div>
+        <p class="hint">Rule of thumb at Q4: a model needs about 0.6 GB of RAM per billion parameters, plus 1–2 GB. MoE models (e.g. "30B-A3B") need RAM for all parameters but run as fast as their active size.</p></div>
+      <div class="panel"><h3>What goes on the stick</h3>
+<pre class="tree">AIRGAP (USB, exFAT)
+├─ Start-Windows.bat     ← double-click on Windows
+├─ Start-macOS.command   ← double-click on Mac
+├─ start-linux.sh        ← run on Linux
+├─ AirGap-LLM-*.exe/bin  ← the app (one per OS)
+└─ data/
+   ├─ engines/   llama.cpp + llamafile
+   ├─ models/    your GGUF models
+   ├─ chats/     saved conversations
+   └─ config.json</pre>
+        <ul class="tips"><li>Always use <b>Safely Remove / Eject</b> before unplugging, especially after downloads.</li>
+          <li>Models you already copied to the stick root by hand (the classic llamafile method) show up in the Library automatically.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== SETTINGS -->
+  <section id="view-settings" class="view">
+    <header class="vh"><h1>Settings</h1><p>Saved to the stick (data/config.json).</p></header>
+    <form id="cfgForm" class="panel form">
+      <label>Preferred engine
+        <select name="engine"><option value="llamacpp">llama.cpp (recommended, newest models)</option><option value="llamafile">llamafile (single portable file)</option></select></label>
+      <label>llama.cpp build
+        <select name="engine_variant"><option value="cpu">CPU (works everywhere)</option><option value="vulkan">Vulkan GPU (Windows/Linux with a GPU)</option></select></label>
+      <label>Context size (tokens) <input name="ctx_size" type="number" min="512" max="262144" step="512">
+        <small>How much conversation the model remembers. More uses more RAM. 8192 is a good default.</small></label>
+      <label>CPU threads <input name="threads" type="number" min="0" max="256"><small>0 = automatic.</small></label>
+      <label>GPU layers <input name="gpu_layers" type="number" min="0" max="999"><small>0 = CPU only. 999 = offload everything (needs the Vulkan build, or a Mac).</small></label>
+      <label>Parallel downloads <input name="max_parallel_downloads" type="number" min="1" max="6"><small>Takes effect after restart.</small></label>
+      <div class="row"><button class="btn primary">Save</button><span id="cfgMsg" class="hint"></span></div>
+    </form>
+    <div class="panel"><h3>Quit</h3><p>Stops all running models and downloads, then closes AirGap-LLM. Do this before ejecting the drive.</p>
+      <button id="quitBtn" class="btn danger">Quit AirGap-LLM</button></div>
+  </section>
+</main>
+
+<!-- hover advice card -->
+<div id="pop" class="pop" hidden></div>
+
+<!-- variant picker -->
+<div id="modal" class="modal" hidden><div class="mbox">
+  <header><h2 id="mTitle"></h2><button class="x" id="mClose" aria-label="Close">×</button></header>
+  <div id="mBody"></div>
+</div></div>
+
+<!-- multi-model selection tray -->
+<div id="tray" class="tray" hidden>
+  <div id="trayItems" class="tray-items"></div>
+  <div class="tray-act"><span id="trayTotal"></span><button id="trayClear" class="btn ghost sm">Clear</button><button id="trayGo" class="btn primary">Download</button></div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

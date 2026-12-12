@@ -1,0 +1,8 @@
+# build output
+/dist/
+/AirGap-LLM-*
+*.exe
+# runtime data (models are multi-GB; never commit them)
+/data/
+*.gguf
+*.part

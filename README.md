@@ -1,0 +1,146 @@
+# AirGap-LLM
+
+**Your offline AI on a USB stick.** Plug it into a computer, double-click a launcher, and you get a local web app that lets you:
+
+- **Discover** GGUF models live from Hugging Face, with **hover advice for the computer you're on**: file size, RAM needed, whether it fits, and an estimate of tokens/second for every quantization.
+- **Download several models at once.** Downloads resume after interruptions and are checked against Hugging Face's SHA-256 hashes.
+- **Install the engine from the UI**: official **llama.cpp** builds (newest model support, CPU, Vulkan GPU or Apple Metal) or Mozilla's single-file **llamafile**.
+- **Run one or more models and chat with them in the same window.** Responses stream live, reasoning is shown in a collapsible block, and chats are saved **on the stick, not on the computer**.
+- Take the stick to **another Windows, macOS or Linux machine** and carry on.
+
+No installation, no admin rights, no cloud. After models are downloaded, everything works with the network cable unplugged.
+
+> This project grew out of the "run an LLM from a USB flash drive with llamafile" method (download llamafile, rename it to `.exe`, download a GGUF, write a `.bat`). AirGap-LLM handles all of those steps from one UI and adds model advice, verified downloads, multi-model support and a built-in chat.
+
+---
+
+## Quick start
+
+1. **Prepare a USB drive:** 64 GB or larger, USB 3.x, **formatted as exFAT** (see [USB drive guide](#usb-drive-guide)).
+2. Download the latest `AirGap-LLM-vX.Y.Z.zip` from [Releases](https://github.com/EzioDEVio/AirGap-LLM/releases) and **extract it to the root of the stick**.
+3. Start it:
+
+   | OS | Do this |
+   |---|---|
+   | Windows | Double-click **`Start-Windows.bat`** |
+   | macOS | Double-click **`Start-macOS.command`** (first time: right-click → **Open**) |
+   | Linux | `sh start-linux.sh` |
+
+4. Your browser opens at `http://127.0.0.1:8765`. Follow the four steps on the **Start** page:
+   **check drive → install engine → download a model → run & chat**.
+
+Keep the small console window open while you use it. Closing it (or **Settings → Quit**) stops every model. Then eject the drive safely.
+
+## What ends up on the stick
+
+```
+AIRGAP (exFAT)
+├─ Start-Windows.bat / Start-macOS.command / start-linux.sh
+├─ AirGap-LLM-windows-x64.exe, -macos-arm64, -linux-x64, …   (~8 MB each)
+└─ data/
+   ├─ engines/   llama.cpp per OS (+ optional llamafile.exe)
+   ├─ models/    <owner>__<repo>/<model>.gguf  + airgap-meta.json (hashes, info)
+   ├─ chats/     your conversations (JSON)
+   └─ config.json
+```
+
+GGUF files you already copied to the stick root by hand (the classic llamafile method) appear in the Library automatically, and so does a `llamafile.exe` in the root.
+
+## How the advice works
+
+When you hover a model, AirGap-LLM reads that repository's file list and GGUF metadata from Hugging Face and combines it with this computer's RAM and the stick's free space and format:
+
+- **RAM needed**: file size, plus compute buffers, plus a KV cache sized to your context setting.
+  **✔ fits** means it needs at most 70% of RAM, **▲ tight** at most 92%, and **✘ too big** more than that.
+- **Speed (~tok/s)**: on a CPU, generating text is limited by memory bandwidth, so the estimate is bandwidth ÷ bytes read per token. For **MoE** models only the *active* parameters count, which is why a "30B-A3B" model can run faster than an 8B dense one. The estimate is calibrated so Qwen3-8B Q4 gives about 7 tok/s and Qwen3-30B-A3B Q4 about 16 tok/s on a typical desktop.
+- **Recommended quant**: the best quality-for-size option that fits comfortably. Q4_K_M is usually the sweet spot, and the advice suggests Q5/Q6 when you have plenty of RAM to spare.
+- **Warnings**: FAT32 can't store files over 4 GB. The advice also flags gated repos, embedding/speech/base models (not for chat), vision models, and architectures too new for llamafile.
+
+## Engines
+
+| Engine | Best for | Notes |
+|---|---|---|
+| **llama.cpp – CPU** (default) | Every computer | Official `llama-server` build for each OS. Supports the newest architectures. Install once per OS you use. |
+| **llama.cpp – Vulkan** | Windows/Linux with any GPU | Set **GPU layers = 999** in Settings. |
+| **llama.cpp – macOS** | Apple Silicon | Includes Metal GPU support. (llama.cpp no longer ships Intel-Mac builds; use llamafile there.) |
+| **llamafile** | One file for all OSes | Convenient, but it bundles an older llama.cpp, so many 2025–2026 models won't load. |
+
+Engines are downloaded from the official GitHub releases (`ggml-org/llama.cpp`, `Mozilla-Ocho/llamafile`) and checked against the SHA-256 digests GitHub publishes for release assets when those are available.
+
+## USB drive guide
+
+**Size:** 32 GB is tight (1–2 small models). **64 GB is the recommended minimum.** 128 GB holds several 8–14B models plus a 30B MoE, and 256 GB+ holds a whole collection.
+
+**Speed:** use USB 3.x and a USB 3 port (usually blue, or marked **SS**). The model is loaded into RAM once, so the stick's speed affects start-up time, not chat speed. A portable USB SSD loads models 3–10× faster than a flash stick.
+
+**Format: exFAT.** It works on Windows, macOS and Linux and allows files over 4 GB.
+
+| Format | Windows | macOS | Linux | Files > 4 GB |
+|---|---|---|---|---|
+| **exFAT** | ✔ | ✔ | ✔ | ✔ |
+| NTFS | ✔ | read-only | ✔ | ✔ |
+| FAT32 | ✔ | ✔ | ✔ | ✘ (most models won't fit) |
+
+⚠ Formatting erases the drive.
+
+- **Windows:** File Explorer → This PC → right-click the drive → **Format…** → File system **exFAT** → Start.
+- **macOS:** Disk Utility → View → Show All Devices → select the USB device → **Erase** → Format **ExFAT**, Scheme **Master Boot Record**.
+- **Linux:** `lsblk` to find the device (double-check it!), then `sudo umount /dev/sdX1 && sudo mkfs.exfat -n AIRGAP /dev/sdX1`.
+
+**What can a computer run?** At Q4 a model needs roughly **0.6 GB of RAM per billion parameters, plus 1–2 GB**:
+
+| RAM | Comfortable |
+|---|---|
+| 8 GB | up to ~4B |
+| 16 GB | 7–8B, small MoE |
+| 32 GB | 14B, or 30B-A3B MoE |
+| 64 GB | 32B, larger MoE |
+| 128 GB | 70B, big MoE |
+
+## Security & privacy
+
+AirGap-LLM is designed to be safe to plug into machines you don't fully control:
+
+- **Localhost only.** The UI and every model server bind to `127.0.0.1`. Nothing is reachable from the network.
+- **Session token.** Every API call needs a random token embedded in the UI page, so other websites open in the same browser can't drive the app (CSRF). A `Host` check blocks DNS rebinding, and a strict Content-Security-Policy is applied.
+- **Engines are locked too.** Each llama.cpp server gets a random `--api-key` known only to AirGap-LLM's proxy, so other local programs can't use your loaded model.
+- **Verified downloads.** Model files are checked against Hugging Face's SHA-256 hashes. Downloads are restricted to HTTPS on Hugging Face and GitHub hosts, including redirects. File names are sanitized and archives are protected against path traversal (zip-slip).
+- **No telemetry.** The only network calls are the ones you trigger: Hugging Face search and downloads, and GitHub engine downloads. Chats stay on the stick.
+- On Windows, models run in a Job Object, so they're killed even if the console window is closed abruptly.
+
+See [SECURITY.md](SECURITY.md) for reporting issues.
+
+## Build from source
+
+Requires Go 1.22+. There are no third-party Go dependencies.
+
+```sh
+git clone https://github.com/EzioDEVio/AirGap-LLM.git
+cd AirGap-LLM
+make test          # vet + unit tests
+make run           # build & run for this machine
+make dist          # cross-compile all platforms into dist/AirGap-LLM/ + zip
+```
+
+Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which builds every platform and publishes the USB-ready zip.
+
+`tools/fake-llama-server` is a tiny stand-in for `llama-server`. It lets you test the run/chat flow without downloading an engine or a model.
+
+## Troubleshooting
+
+- **"Engine exited"** when starting a model: open **Log** in the Library. Common causes are too little free RAM, or a model architecture the engine doesn't know (update llama.cpp from the Engines tab, or don't use llamafile for it).
+- **Linux: permission denied:** some systems mount USB drives `noexec`. Remount with `exec`, or copy the stick's contents to a local folder.
+- **macOS: "cannot be opened because the developer cannot be verified":** right-click `Start-macOS.command` → Open. The launcher clears quarantine on AirGap-LLM's own files.
+- **Gated models** (some Llama/Gemma repos) need a Hugging Face login, which isn't supported yet. Pick an ungated GGUF repo (e.g. from `ggml-org`, `unsloth`, `bartowski`).
+
+## Roadmap
+
+- Image input for vision models (mmproj)
+- "Chat with your documents" folder on the stick (local RAG)
+- Optional encrypted data folder
+- Hugging Face token support for gated models
+- Export/import of chats as Markdown
+
+## License
+
+MIT. See [LICENSE](LICENSE). Models you download keep their own licenses, which are shown in the advice card.
