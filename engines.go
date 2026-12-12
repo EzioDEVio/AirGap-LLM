@@ -137,19 +137,58 @@ type ghRelease struct {
 }
 
 func latestRelease(ctx context.Context, repo string) (*ghRelease, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	var rel ghRelease
+	return &rel, githubGet(ctx, "https://api.github.com/repos/"+repo+"/releases/latest", &rel)
+}
+
+// recentReleases lists the newest releases, including pre-releases. llama.cpp marks its
+// versioned releases (e.g. v1.1.1) as "latest" but publishes the prebuilt binaries in
+// build releases (e.g. b12400) flagged as pre-release, so "latest" alone is not enough.
+func recentReleases(ctx context.Context, repo string) ([]ghRelease, error) {
+	var rels []ghRelease
+	return rels, githubGet(ctx, "https://api.github.com/repos/"+repo+"/releases?per_page=20", &rels)
+}
+
+func githubGet(ctx context.Context, url string, v any) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "AirGap-LLM/"+version)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach GitHub: %w", err)
+		return fmt.Errorf("cannot reach GitHub: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub returned %s (rate limit is 60 requests/hour without login)", resp.Status)
+		return fmt.Errorf("GitHub returned %s (rate limit is 60 requests/hour without login)", resp.Status)
 	}
-	var rel ghRelease
-	return &rel, json.NewDecoder(resp.Body).Decode(&rel)
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(v)
+}
+
+type ghAssetPick struct {
+	tag, name, url, digest string
+	size                   int64
+}
+
+// pickFromReleases returns the newest release (in API order) that has a matching build.
+func pickFromReleases(rels []ghRelease, variant, goos, goarch string) (ghAssetPick, error) {
+	var firstErr error
+	for i := range rels {
+		name, dl, digest, size, err := pickLlamaCppAsset(&rels[i], variant, goos, goarch)
+		if err == nil {
+			return ghAssetPick{rels[i].TagName, name, dl, digest, size}, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		return ghAssetPick{}, errors.New("no llama.cpp releases found")
+	}
+	hint := ""
+	if goos == "darwin" && goarch == "amd64" {
+		hint = " llama.cpp no longer ships Intel-Mac builds: use the llamafile engine."
+	}
+	return ghAssetPick{}, fmt.Errorf("no llama.cpp %s build for %s-%s in the %d most recent releases.%s", variant, goos, goarch, len(rels), hint)
 }
 
 var gpuWords = []string{"cuda", "cudart", "hip", "rocm", "sycl", "opencl", "adreno", "kompute", "musa", "openvino", "vulkan",
@@ -223,7 +262,7 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 		if variant != "vulkan" && variant != "metal" {
 			variant = "cpu"
 		}
-		rel, err := latestRelease(ctx, "ggml-org/llama.cpp")
+		rels, err := recentReleases(ctx, "ggml-org/llama.cpp")
 		if err != nil {
 			return nil, err
 		}
@@ -231,10 +270,12 @@ func (e *Engines) Install(ctx context.Context, kind, variant string) (*Job, erro
 		if pick == "metal" {
 			pick = "cpu"
 		}
-		name, dl, digest, size, err := pickLlamaCppAsset(rel, pick, runtime.GOOS, runtime.GOARCH)
+		found, err := pickFromReleases(rels, pick, runtime.GOOS, runtime.GOARCH)
 		if err != nil {
 			return nil, err
 		}
+		name, dl, digest, size := found.name, found.url, found.digest, found.size
+		rel := &ghRelease{TagName: found.tag}
 		tmp := filepath.Join(e.app.Data, "engines", "_download", name)
 		dest := filepath.Join(e.app.Data, "engines", "llama.cpp", platformKey()+"-"+variant)
 		job := &Job{Kind: "engine", Title: fmt.Sprintf("llama.cpp %s (%s, %s)", rel.TagName, variant, platformKey()),

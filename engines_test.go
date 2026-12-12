@@ -83,3 +83,30 @@ func TestBuildVariantsSplits(t *testing.T) {
 		t.Fatalf("bad variants: %+v", v)
 	}
 }
+
+// llama.cpp's "latest" release (v1.1.1) has no binaries; builds live in pre-release b-tags.
+func TestPickFromReleasesSkipsVersionedRelease(t *testing.T) {
+	versioned := ghRelease{TagName: "v1.1.1"}
+	versioned.Assets = append(versioned.Assets, struct {
+		Name   string `json:"name"`
+		Size   int64  `json:"size"`
+		URL    string `json:"browser_download_url"`
+		Digest string `json:"digest"`
+	}{Name: "nightly-tag.txt"})
+	build := ghRelease{TagName: "b12400"}
+	for _, n := range []string{"llama-b12400-bin-win-cpu-x64.zip", "llama-b12400-bin-win-vulkan-x64.zip", "llama-b12400-bin-macos-arm64.tar.gz"} {
+		build.Assets = append(build.Assets, struct {
+			Name   string `json:"name"`
+			Size   int64  `json:"size"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+		}{Name: n, Digest: "sha256:abc"})
+	}
+	got, err := pickFromReleases([]ghRelease{versioned, build}, "cpu", "windows", "amd64")
+	if err != nil || got.tag != "b12400" || got.name != "llama-b12400-bin-win-cpu-x64.zip" || got.digest != "abc" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if _, err := pickFromReleases([]ghRelease{versioned}, "cpu", "windows", "amd64"); err == nil {
+		t.Fatal("expected error when no release has binaries")
+	}
+}
